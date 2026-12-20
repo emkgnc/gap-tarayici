@@ -1,0 +1,73 @@
+# Full gap tarayıcı (ABD hisseleri)
+
+Son 5 işlem gününde **full gap** yapan ABD hisselerini bulur ve bir web sayfasında listeler.
+
+- **Yukarı full gap:** gap günündeki en düşük fiyat, önceki günün en yüksek fiyatının üstünde.
+- **Aşağı full gap:** gap günündeki en yüksek fiyat, önceki günün en düşük fiyatının altında.
+
+Her gap için boşluğun büyüklüğünü, açılış farkını, boşluğun sonraki günlerde dolup dolmadığını ve gap'ten bu yana fiyat hareketini gösterir.
+
+## Nasıl çalışır
+
+```
+GitHub Actions (her gün 09:00 ve 17:30 TR)
+   └─ scan_gaps.py → Massive API'den son 6 işlem gününün verisi
+        └─ docs/data.js → GitHub Pages'teki sayfa (docs/index.html)
+```
+
+- Veri: [Massive](https://massive.com) (eski adıyla Polygon.io) **Grouped Daily** uç noktası. Tek istekte bir günün bütün ABD hisseleri gelir, yani bir tarama 6 istekle biter.
+- Ücretsiz planda dakikada 5 istek hakkı var. Script istekler arasında bekler, bu yüzden bir tarama 1–2 dakika sürer.
+- Script sadece Python'un kendi kütüphanelerini kullanır, `pip install` gerekmez.
+
+## Kurulum (bir kez, ~10 dakika)
+
+1. **Massive anahtarı:** massive.com'da ücretsiz hesap aç. Dashboard → Keys bölümünden API anahtarını kopyala.
+2. **GitHub reposu:** Yeni bir repo aç (örneğin `gap-tarayici`) ve bu klasördeki her şeyi içine yükle. `.github` klasörü de dahil.
+   - GitHub Pages ücretsiz hesapta yalnızca **public** repolarda çalışır. API anahtarın gizli kalır (adım 3), sadece sonuç listesi herkese açık olur.
+   - GitHub Student Developer Pack'in varsa, Pro ile private repoda da kullanabilirsin.
+3. **Anahtarı gizli olarak ekle:** Repo → Settings → Secrets and variables → Actions → *New repository secret*
+   - Name: `MASSIVE_API_KEY`
+   - Secret: kopyaladığın anahtar
+4. **Pages'i aç:** Repo → Settings → Pages → Build and deployment → Source: **GitHub Actions**
+5. **İlk taramayı başlat:** Repo → Actions → *Gap taraması* → **Run workflow**. Bittiğinde site şu adreste olur:
+   `https://<kullanıcı-adın>.github.io/<repo-adı>/`
+
+Bundan sonra tarama her gün kendiliğinden çalışır. Bir çalışma başarısız olursa GitHub sana e-posta atar ve site bir önceki sonucu göstermeye devam eder.
+
+## Kendi bilgisayarında çalıştırma
+
+```bash
+# macOS / Linux
+MASSIVE_API_KEY=anahtarın python3 scan_gaps.py
+
+# Windows (PowerShell)
+$env:MASSIVE_API_KEY="anahtarın"; python scan_gaps.py
+```
+
+Sonra `docs/index.html` dosyasını tarayıcıda aç. Repodaki `docs/data.js` başlangıçta **örnek veri** içerir. İlk gerçek tarama bu dosyanın üzerine yazar.
+
+Testler: `python3 -m unittest -v test_scan_gaps.py`
+
+## Ayarlar (`scan_gaps.py` başı)
+
+| Ayar | Varsayılan | Anlamı |
+|---|---|---|
+| `WINDOW_DAYS` | 5 | Kaç işlem gününe bakılır |
+| `MIN_PRICE` | 1.0 | Gap günü kapanışı 1 $ altındaki hisseler alınmaz |
+| `MIN_VOLUME` | 50 000 | Gap günü hacmi bunun altındakiler alınmaz |
+
+Sayfadaki filtreler bunların üstüne ek daraltma yapar: yön, dolma durumu, gün, en az gap %, hacim, fiyat, hisse arama.
+
+## Zamanlama hakkında bilinmesi gerekenler
+
+- **GitHub zamanlaması UTC'dir.** `0 6 * * *` = 09:00 TR, `30 14 * * *` = 17:30 TR. Türkiye'de yaz saati olmadığı için bu sabit kalır. Yoğun saatlerde GitHub taramayı birkaç dakika geç başlatabilir.
+- **Ücretsiz planda o günün verisi yok.** Bir günün verisi New York saatiyle gece yarısından sonra açılır, bu da İstanbul'da sabah 08:00 civarına denk gelir (ABD yaz saatinde 07:00). Bu yüzden:
+  - **09:00 taraması** bir önceki ABD işlem gününü ekler.
+  - **17:30 taraması** ücretsiz planda 09:00 ile aynı listeyi üretir. Yeni bir gün eklemez.
+- ABD borsası İstanbul saatiyle kışın **17:30**, yazın **16:30**'da açılır.
+
+## Sınırlar
+
+- ETF'ler, varantlar ve tercihli hisseler de listede olabilir. Grouped Daily verisi hisse türünü söylemez.
+- Fiyatlar bölünmelere göre düzeltilmiştir (`adjusted=true`).
+- Yatırım tavsiyesi değildir.
