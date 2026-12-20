@@ -35,7 +35,11 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      # Kuyrukta bekleyen bir çalışma da reponun EN GÜNCEL hâliyle başlasın
+      # (önceki çalışmanın kaydettiği hisse sayısı listesini görsün).
       - uses: actions/checkout@v6
+        with:
+          ref: main
 
       # Günlük fiyatlar (son ~3 ay) GitHub'ın önbelleğinde saklanır; her taramada
       # sadece eksik günler Massive'dan çekilir. Önbellek yoksa hepsi baştan çekilir (~15 dk).
