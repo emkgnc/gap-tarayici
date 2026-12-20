@@ -78,6 +78,7 @@ input[type=number]{width:7.5em}input[type=search]{width:11em}
 @media(max-width:600px){.sortctl{display:grid}}
 .count{margin:22px 0 8px;color:var(--muted);font-size:15px}
 .count b{color:var(--ink)}
+.warn{margin:0 0 10px;padding:10px 14px;border-radius:10px;background:light-dark(#fff1ee,#2a1713);color:var(--ink);font-size:15px}
 </style>
 <main class="wrap">
   <section class="controls" aria-label="Filtreler">
@@ -89,17 +90,22 @@ input[type=number]{width:7.5em}input[type=search]{width:11em}
     </div></div>
     <label class="ctl"><span>Gün</span><select id="day"><option value="all">Hepsi</option></select></label>
     <label class="ctl"><span>En az gap (%)</span><input id="mingap" type="number" min="0" step="0.5" value="0" inputmode="decimal"></label>
-    <label class="ctl"><span>En az hacim</span><select id="minvol">
-      <option value="0">Hepsi</option><option value="100000">100 bin</option><option value="500000">500 bin</option><option value="1000000">1 milyon</option><option value="5000000">5 milyon</option>
+    <label class="ctl"><span>Piyasa değeri en az</span><select id="mincap">
+      <option value="0">Hepsi</option><option value="50000000">50 milyon $</option><option value="300000000">300 milyon $</option><option value="1000000000">1 milyar $</option><option value="10000000000">10 milyar $</option>
+    </select></label>
+    <label class="ctl"><span>ADR büyüktür (%)</span><input id="minadr" type="number" min="0" step="0.5" value="3.5" inputmode="decimal"></label>
+    <label class="ctl"><span>Ort. hacim en az (20 gün)</span><select id="avgvol">
+      <option value="0">Hepsi</option><option value="300000">300 bin</option><option value="500000">500 bin</option><option value="1000000">1 milyon</option><option value="2000000">2 milyon</option>
     </select></label>
     <label class="ctl"><span>En az fiyat ($)</span><input id="minpx" type="number" min="0" step="1" value="1" inputmode="decimal"></label>
     <label class="ctl"><span>Hisse ara</span><input id="q" type="search" placeholder="ör. AAPL" autocomplete="off" spellcheck="false"></label>
     <label class="ctl sortctl"><span>Sırala</span><select id="sort">
-      <option value="">En yeni gün, en büyük gap</option><option value="gap:desc">En büyük gap</option><option value="og:desc">En büyük açılış farkı</option><option value="v:desc">En yüksek hacim</option><option value="since:desc">Gap'ten beri en çok yükselen</option><option value="since:asc">Gap'ten beri en çok düşen</option><option value="fill:asc">En az dolan</option><option value="t:asc">Hisse adı (A–Z)</option><option value="custom" hidden>Tablo başlığına göre</option>
+      <option value="">En yeni gün, en büyük gap</option><option value="gap:desc">En büyük gap</option><option value="og:desc">En büyük açılış farkı</option><option value="v:desc">En yüksek hacim</option><option value="mc:desc">En büyük piyasa değeri</option><option value="adr:desc">En yüksek ADR</option><option value="since:desc">Gap'ten beri en çok yükselen</option><option value="since:asc">Gap'ten beri en çok düşen</option><option value="fill:asc">En az dolan</option><option value="t:asc">Hisse adı (A–Z)</option><option value="custom" hidden>Tablo başlığına göre</option>
     </select></label>
-    <button class="reset" id="reset" type="button">Filtreleri sıfırla</button>
+    <button class="reset" id="reset" type="button">Varsayılan filtreler</button>
   </section>
   <p class="count" id="count"></p>
+  <p class="warn" id="warn" hidden></p>
 
 <style>
 table{width:100%;border-collapse:collapse;font-size:15px}
@@ -118,10 +124,11 @@ tbody tr:hover{background:var(--soft)}
 .meter{width:56px;height:8px;border-radius:4px;background:var(--soft);border:1px solid var(--line);overflow:hidden;flex:none}
 .meter i{display:block;height:100%;background:var(--ink)}
 .fill small{font-size:13px;color:var(--muted)}
+.sub{display:block;font-size:12px;color:var(--muted)}
 .fill.open small{color:var(--ink);font-weight:600}
 .more{display:block;margin:22px auto 0;min-height:44px;padding:0 22px;border-radius:10px;border:1px solid var(--line);background:var(--soft);cursor:pointer;font-weight:600}
 .empty{padding:28px 0;color:var(--muted)}
-@media(max-width:600px){.stack td.r{text-align:start}.stack tr{border-bottom:1px solid var(--line)}.stack td{padding-inline-start:8.5em}}
+@media(max-width:600px){.zone{font-size:inherit}.stack td.r{text-align:start}.stack tr{border-bottom:1px solid var(--line)}.stack td{padding-inline-start:8.5em}}
 </style>
   <div class="scroll">
     <table class="stack" id="tbl">
@@ -134,6 +141,8 @@ tbody tr:hover{background:var(--soft)}
         <th data-k="fill"><button>Dolma</button></th>
         <th data-k="since" class="r"><button>Gap'ten beri</button></th>
         <th data-k="last" class="r"><button>Son kapanış</button></th>
+        <th data-k="mc" class="r"><button>Piyasa değeri</button></th>
+        <th data-k="adr" class="r"><button>ADR</button></th>
         <th data-k="v" class="r"><button>Hacim</button></th>
       </tr></thead>
       <tbody id="rows"></tbody>
@@ -168,7 +177,15 @@ tbody tr:hover{background:var(--soft)}
       <dt>Gap'ten beri</dt>
       <dd>Gap günü kapanışından en son kapanışa değişim. Yukarı gap'te artı, aşağı gap'te eksi değer hareketin devam ettiğini gösterir.</dd>
     </dl>
-    <p class="fine" id="fine">Veri: Massive gün sonu verisi, bölünmelere göre düzeltilmiş. Tarama her gün 09:00 ve 17:30'da (Türkiye saati) çalışır; ücretsiz planda o günün verisi olmadığı için liste en son biten işlem gününe kadardır. ETF ve varantlar da listede olabilir. Yatırım tavsiyesi değildir.</p>
+    <dl>
+      <dt>ADR</dt>
+      <dd>Ortalama günlük aralık: son 20 işlem gününde günün en yüksek fiyatının en düşüğe oranının ortalaması (%). Hissenin bir günde tipik olarak ne kadar hareket ettiğini gösterir.</dd>
+      <dt>Hacim / ort.</dt>
+      <dd>Üstte gap günündeki hacim, altta son 20 işlem gününün ortalama hacmi.</dd>
+      <dt>Piyasa değeri</dt>
+      <dd>Nasdaq hisse tarayıcısından alınır (NYSE, Nasdaq, AMEX). ETF, varant ve tercihli hisselerin piyasa değeri olmadığı için bu filtre açıkken listede görünmezler.</dd>
+    </dl>
+    <p class="fine" id="fine">Veri: Massive gün sonu verisi, bölünmelere göre düzeltilmiş. Tarama her gün 09:00 ve 17:30'da (Türkiye saati) çalışır; ücretsiz planda o günün verisi olmadığı için liste en son biten işlem gününe kadardır. Taramaya baştan alınmayanlar: fiyatı 1 $ altı, gap günü hacmi 50 bin altı ve 20 günlük ortalama hacmi 100 bin altı olan hisseler. Yatırım tavsiyesi değildir.</p>
   </section>
 </main>
 
@@ -191,10 +208,14 @@ const ST = {open:'Açık', partial:'Kısmen', filled:'Doldu'};
 const PAGE = 120;
 
 let DATA = null, rowsAll = [], shown = PAGE;
-const F = {dir:'all', st:'all', day:'all', mingap:0, minvol:0, minpx:1, q:''};
+const DEF = {dir:'all', st:'all', day:'all', mingap:0, mincap:50000000, minadr:3.5, avgvol:500000, minpx:1, q:''};
+const F = {...DEF};
+const num = v => parseFloat(String(v).replace(',', '.')) || 0;
+const fCap = x => x ? '$' + fVol.format(x) : '—';
+let hasStats = false, hasCap = false;
 let sort = {k:null, asc:false};
 
-try { Object.assign(F, JSON.parse(localStorage.getItem('gapFilters') || '{}')); } catch (e) {}
+try { const sv = JSON.parse(localStorage.getItem('gapFilters') || '{}'); for (const k in DEF) if (k in sv) F[k] = sv[k]; } catch (e) {}
 const save = () => { try { localStorage.setItem('gapFilters', JSON.stringify(F)); } catch (e) {} };
 
 function load() {
@@ -213,15 +234,28 @@ function fail() {
 function start(data) {
   DATA = data;
   rowsAll = data.gaps || [];
-  const total = rowsAll.length;
-  const open = rowsAll.filter(g => g.st === 'open').length;
-  $('title').textContent = `Son 5 işlem gününde ${fInt.format(total)} full gap oluştu, bunların ${fInt.format(open)} tanesi hâlâ açık`;
+  hasStats = rowsAll.some(g => 'adr' in g);
+  hasCap = !!data.mcap_source && rowsAll.some(g => g.mc);
   const d0 = data.days[0], d1 = data.days[data.days.length - 1];
   $('meta').innerHTML = `Son güncelleme ${esc(fStamp.format(new Date(data.generated_at)))} (TR) · İşlem günleri ${esc(fDm.format(asDate(d0)))} – ${esc(fDm.format(asDate(d1)))}`
     + (data.sample ? '<span class="pill">Örnek veri, gerçek değil</span>' : '');
 
-  // grafik
-  const per = data.days.map(d => ({d, up: rowsAll.filter(g => g.d === d && g.dir === 'up').length, dn: rowsAll.filter(g => g.d === d && g.dir === 'down').length}));
+  $('day').innerHTML = '<option value="all">Hepsi</option>' + data.days.slice().reverse().map(d => `<option value="${esc(d)}">${esc(fDay.format(asDate(d)))}</option>`).join('');
+  if (F.day !== 'all' && !data.days.includes(F.day)) F.day = 'all';
+  const notes = [];
+  if (!hasStats) notes.push('Bu veri ADR ve ortalama hacim içermiyor; bu filtreler bir sonraki taramadan sonra çalışır.');
+  else if (!hasCap) notes.push('Piyasa değeri bu taramada alınamadı; piyasa değeri filtresi şimdilik uygulanmıyor.');
+  $('warn').textContent = notes.join(' ');
+  $('warn').hidden = !notes.length;
+  syncControls();
+  render();
+}
+
+function header(base) {
+  const data = DATA;
+  const open = base.filter(g => g.st === 'open').length;
+  $('title').textContent = `Filtrelere uyan ${fInt.format(base.length)} full gap var, ${fInt.format(open)} tanesi hâlâ açık`;
+  const per = data.days.map(d => ({d, up: base.filter(g => g.d === d && g.dir === 'up').length, dn: base.filter(g => g.d === d && g.dir === 'down').length}));
   const max = Math.max(1, ...per.map(p => Math.max(p.up, p.dn)));
   $('chart').innerHTML = '<div class="axis" aria-hidden="true"><span>Yukarı</span><span>Aşağı</span><span></span></div>' + per.map(p => {
     const hu = (p.up / max * 80).toFixed(1), hd = (p.dn / max * 80).toFixed(1);
@@ -231,40 +265,43 @@ function start(data) {
       <span class="lbl"><b>${esc(fWk.format(asDate(p.d)))}</b>${esc(fDm.format(asDate(p.d)))}</span></button>`;
   }).join('');
 
-  const partial = rowsAll.filter(g => g.st === 'partial').length;
-  const filled = rowsAll.filter(g => g.st === 'filled').length;
+  const partial = base.filter(g => g.st === 'partial').length;
+  const filled = base.filter(g => g.st === 'filled').length;
   const figs = [
-    ['up', data.count_up, 'yukarı gap'],
-    ['dn', data.count_down, 'aşağı gap'],
+    ['up', base.filter(g => g.dir === 'up').length, 'yukarı gap'],
+    ['dn', base.filter(g => g.dir === 'down').length, 'aşağı gap'],
     ['', partial, 'kısmen dolan'],
     ['', filled, 'tamamen dolan'],
     ['', data.tickers_scanned, 'taranan hisse'],
   ];
   $('figs').innerHTML = figs.map(([c, n, t]) => `<div class="fig ${c}"><b>${fInt.format(n)}</b><span>${t}</span></div>`).join('');
-
-  $('day').innerHTML = '<option value="all">Hepsi</option>' + data.days.slice().reverse().map(d => `<option value="${esc(d)}">${esc(fDay.format(asDate(d)))}</option>`).join('');
-  if (F.day !== 'all' && !data.days.includes(F.day)) F.day = 'all';
-  syncControls();
-  render();
-}
-
-function syncControls() {
-  for (const id of ['dir', 'st']) for (const b of $(id).children) b.setAttribute('aria-pressed', String(b.dataset.v === F[id]));
-  $('day').value = F.day; $('mingap').value = F.mingap; $('minvol').value = String(F.minvol); $('minpx').value = F.minpx; $('q').value = F.q;
   $('chart').classList.toggle('picked', F.day !== 'all');
   for (const b of $('chart').querySelectorAll('.day')) b.classList.toggle('on', b.dataset.d === F.day);
 }
 
-function filtered() {
+function syncControls() {
+  for (const id of ['dir', 'st']) for (const b of $(id).children) b.setAttribute('aria-pressed', String(b.dataset.v === F[id]));
+  $('day').value = F.day; $('mingap').value = F.mingap; $('mincap').value = String(F.mincap); $('minadr').value = F.minadr; $('avgvol').value = String(F.avgvol); $('minpx').value = F.minpx; $('q').value = F.q;
+  $('chart').classList.toggle('picked', F.day !== 'all');
+  for (const b of $('chart').querySelectorAll('.day')) b.classList.toggle('on', b.dataset.d === F.day);
+}
+
+function baseRows() {
   const q = F.q.trim().toUpperCase();
-  let r = rowsAll.filter(g =>
+  const mincap = +F.mincap || 0, minadr = num(F.minadr), avgvol = +F.avgvol || 0;
+  return rowsAll.filter(g =>
     (F.dir === 'all' || g.dir === F.dir) &&
     (F.st === 'all' || g.st === F.st) &&
-    (F.day === 'all' || g.d === F.day) &&
-    Math.abs(g.gap) >= (+F.mingap || 0) &&
-    g.v >= (+F.minvol || 0) &&
-    g.c >= (+F.minpx || 0) &&
+    Math.abs(g.gap) >= num(F.mingap) &&
+    g.c >= num(F.minpx) &&
+    (!hasCap || !mincap || (g.mc != null && g.mc >= mincap)) &&
+    (!hasStats || !minadr || (g.adr != null && g.adr > minadr)) &&
+    (!hasStats || !avgvol || (g.av != null && g.av >= avgvol)) &&
     (!q || g.t.toUpperCase().includes(q)));
+}
+
+function filtered(base) {
+  let r = F.day === 'all' ? base : base.filter(g => g.d === F.day);
   if (sort.k) {
     const k = sort.k, s = sort.asc ? 1 : -1;
     const val = g => k === 'gap' || k === 'og' ? Math.abs(g[k]) : g[k];
@@ -287,13 +324,17 @@ function row(g) {
     <td><span class="fill ${esc(g.st)}"><span class="meter"><i style="width:${Math.max(0, Math.min(100, +g.fill))}%"></i></span><small>${fill}</small></span></td>
     <td class="r num ${g.since > 0 ? 'up' : g.since < 0 ? 'down' : ''}">${pct(g.since)}</td>
     <td class="r num">${usd(g.last)}</td>
-    <td class="r num">${fVol.format(g.v)}</td>
+    <td class="r num">${fCap(g.mc)}</td>
+    <td class="r num">${g.adr != null ? pct(g.adr).replace('+', '') : '—'}</td>
+    <td class="r num">${fVol.format(g.v)}${g.av ? `<span class="sub">ort. ${fVol.format(g.av)}</span>` : ''}</td>
   </tr>`;
 }
 
 function render() {
   if (!DATA) return;
-  const r = filtered();
+  const base = baseRows();
+  header(base);
+  const r = filtered(base);
   $('rows').innerHTML = r.slice(0, shown).map(row).join('');
   $('count').innerHTML = `<b>${fInt.format(r.length)}</b> gap listeleniyor` + (r.length !== rowsAll.length ? ` (toplam ${fInt.format(rowsAll.length)})` : '');
   $('empty').hidden = r.length > 0;
@@ -314,9 +355,9 @@ const update = () => { shown = PAGE; save(); syncControls(); render(); };
 
 for (const id of ['dir', 'st']) $(id).addEventListener('click', e => { const b = e.target.closest('button'); if (b) { F[id] = b.dataset.v; update(); } });
 $('day').addEventListener('change', e => { F.day = e.target.value; update(); });
-$('minvol').addEventListener('change', e => { F.minvol = +e.target.value; update(); });
-for (const id of ['mingap', 'minpx', 'q']) $(id).addEventListener('input', e => { F[id] = id === 'q' ? e.target.value : (parseFloat(e.target.value) || 0); shown = PAGE; save(); render(); });
-$('reset').addEventListener('click', () => { Object.assign(F, {dir:'all', st:'all', day:'all', mingap:0, minvol:0, minpx:1, q:''}); sort = {k:null, asc:false}; update(); });
+for (const id of ['mincap', 'avgvol']) $(id).addEventListener('change', e => { F[id] = +e.target.value; update(); });
+for (const id of ['mingap', 'minadr', 'minpx', 'q']) $(id).addEventListener('input', e => { F[id] = id === 'q' ? e.target.value : num(e.target.value); shown = PAGE; save(); render(); });
+$('reset').addEventListener('click', () => { Object.assign(F, DEF); sort = {k:null, asc:false}; update(); });
 $('chart').addEventListener('click', e => { const b = e.target.closest('.day'); if (!b) return; F.day = F.day === b.dataset.d ? 'all' : b.dataset.d; update(); });
 $('sort').addEventListener('change', e => { const [k, d] = e.target.value.split(':'); sort = k && k !== 'custom' ? {k, asc: d === 'asc'} : {k:null, asc:false}; shown = PAGE; render(); });
 $('more').addEventListener('click', () => { shown += PAGE; render(); });
