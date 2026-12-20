@@ -1,0 +1,64 @@
+name: Gap taraması
+
+on:
+  schedule:
+    # GitHub saatleri UTC olarak okur. Türkiye her zaman UTC+3 (yaz saati yok).
+    - cron: "0 6 * * *"     # 09:00 Türkiye
+    - cron: "30 14 * * *"   # 17:30 Türkiye
+  workflow_dispatch:         # Actions sekmesinden elle çalıştırmak için
+  push:                      # sayfa ya da script değişince siteyi yenile
+    branches: [main]
+    paths:
+      - "docs/index.html"
+      - "scan_gaps.py"
+      - ".github/workflows/gap-tarama.yml"
+
+permissions:
+  contents: write   # sonuçları repoya kaydetmek için
+  pages: write      # siteyi yayınlamak için
+  id-token: write
+
+concurrency:
+  group: gap-tarama
+  cancel-in-progress: false
+
+jobs:
+  tara-ve-yayinla:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Testler
+        run: python3 -m unittest -v test_scan_gaps.py
+
+      - name: Full gap taraması
+        env:
+          MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
+        run: python3 scan_gaps.py
+
+      # Sonucu repoya da kaydediyoruz: geçmiş kalır ve GitHub,
+      # 60 gün hareketsiz kalan repolarda zamanlanmış çalışmayı durdurmaz.
+      - name: Sonucu kaydet
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/data.js docs/gaps.json
+          if git diff --staged --quiet; then
+            echo "Değişiklik yok"
+          else
+            git commit -m "Gap verisi $(TZ=Europe/Istanbul date +'%Y-%m-%d %H:%M')"
+            git pull --rebase
+            git push
+          fi
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: docs
+      - name: Siteyi yayınla
+        id: deployment
+        uses: actions/deploy-pages@v4
