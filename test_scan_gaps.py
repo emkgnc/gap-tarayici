@@ -92,6 +92,57 @@ class FillTests(unittest.TestCase):
 FLAT_UP = bar(11, 11.4, 10.8, 11)
 
 
+def many_days(n, per_day):
+    """n işlem günü: per_day(i) -> {hisse: bar}"""
+    out, d = [], date(2026, 11, 2)
+    while len(out) < n:
+        if d.weekday() < 5:
+            out.append((d, per_day(len(out))))
+        d = date.fromordinal(d.toordinal() + 1)
+    return out
+
+
+class StatsTests(unittest.TestCase):
+    def test_adr_and_avg_volume(self):
+        days = many_days(25, lambda i: {"A": bar(10.2, 10.5, 10.0, 10.3, v=200_000 if i < 5 else 1_000_000)})
+        adr, av = sg.ticker_stats(days, "A")
+        self.assertEqual(adr, 5.0)          # 10.5 / 10.0 = 1.05 -> %5
+        self.assertEqual(av, 1_000_000)     # sadece son 20 gün
+
+    def test_too_few_bars(self):
+        days = many_days(20, lambda i: {"A": FLAT} if i >= 12 else {})
+        self.assertEqual(sg.ticker_stats(days, "A"), (None, None))
+
+    def test_gap_row_has_adr_avgvol_mcap_and_window(self):
+        def day(i):
+            b = {"A": bar(10, 10.4, 10.0, 10.2, v=800_000), "LOW": bar(10, 10.4, 10.0, 10.2, v=60_000)}
+            if i == 3:     # pencerenin dışında kalan eski gap
+                b["A"] = bar(12, 12.4, 12.0, 12.2, v=800_000)
+            if i == 21:    # son günde ikisi de yukarı gap yapıyor
+                b = {"A": bar(11, 11.5, 10.9, 11.2, v=3_000_000), "LOW": bar(11, 11.5, 10.9, 11.2, v=90_000)}
+            return b
+        days = many_days(22, day)
+        gaps = sg.find_gaps(days, {"A": 7.5e8})
+        self.assertEqual([g["t"] for g in gaps], ["A"])     # LOW ort. hacim < 100 bin
+        g = gaps[0]
+        self.assertEqual(g["d"], days[-1][0].isoformat())
+        self.assertEqual(g["mc"], 750_000_000)
+        self.assertEqual(g["av"], int((19 * 800_000 + 3_000_000) / 20))
+        self.assertAlmostEqual(g["adr"], round(((18 * 1.04 + 12.4 / 12.0 + 11.5 / 10.9) / 20 - 1) * 100, 2))  # 3. gün de son 20 günün içinde
+        res = sg.build_output(days, {"A": 7.5e8})
+        self.assertEqual(len(res["days"]), 5)
+        self.assertEqual((res["mcap_source"], res["mcap_count"]), ("Nasdaq", 1))
+        self.assertIsNone(sg.build_output(days, None)["mcap_source"])
+        self.assertIsNone(sg.find_gaps(days)[0]["mc"])
+
+    def test_parse_money(self):
+        self.assertEqual(sg.parse_money("1,234,567.50"), 1234567.5)
+        self.assertEqual(sg.parse_money("$2.5"), 2.5)
+        self.assertEqual(sg.parse_money(3000), 3000.0)
+        for v in ("", "0.00", None, "NA"):
+            self.assertIsNone(sg.parse_money(v))
+
+
 class Fetcher:
     """Sahte API: tarih -> satırlar, ya da istisna."""
     def __init__(self, table):
@@ -116,7 +167,7 @@ class CollectDaysTests(unittest.TestCase):
         table[date(2026, 12, 25)] = []
         f = Fetcher(table)
         sleeps = []
-        days = sg.collect_days("k", date(2026, 12, 29), fetch=f, sleep=sleeps.append)
+        days = sg.collect_days("k", date(2026, 12, 29), fetch=f, sleep=sleeps.append, need=6)
         self.assertEqual([d.day for d, _ in days], [18, 21, 22, 23, 24, 28])
         self.assertTrue(all(d.weekday() < 5 for d in f.calls))
         self.assertEqual(len(f.calls), 7)
@@ -126,13 +177,24 @@ class CollectDaysTests(unittest.TestCase):
     def test_newest_day_403_is_skipped(self):
         table = {date(2026, 12, d): rows() for d in (17, 16, 15, 14, 11, 10)}
         table[date(2026, 12, 18)] = sg.NotAvailableYet("x")
-        days = sg.collect_days("k", date(2026, 12, 19), fetch=Fetcher(table), sleep=lambda s: None)
+        days = sg.collect_days("k", date(2026, 12, 19), fetch=Fetcher(table), sleep=lambda s: None, need=6)
         self.assertEqual(days[-1][0], date(2026, 12, 17))
 
     def test_403_on_older_day_fails(self):
         table = {date(2026, 12, 18): rows(), date(2026, 12, 17): sg.NotAvailableYet("x")}
         with self.assertRaises(sg.ApiError):
-            sg.collect_days("k", date(2026, 12, 19), fetch=Fetcher(table), sleep=lambda s: None)
+            sg.collect_days("k", date(2026, 12, 19), fetch=Fetcher(table), sleep=lambda s: None, need=6)
+
+    def test_default_needs_20_trading_days(self):
+        table = {}
+        d = date(2026, 12, 18)
+        while len(table) < 20:
+            if d.weekday() < 5:
+                table[d] = rows()
+            d = date.fromordinal(d.toordinal() - 1)
+        days = sg.collect_days("k", date(2026, 12, 19), fetch=Fetcher(table), sleep=lambda s: None)
+        self.assertEqual(len(days), 20)
+        self.assertEqual(days[-1][0], date(2026, 12, 18))
 
     def test_not_enough_days(self):
         with self.assertRaises(sg.ApiError):
@@ -183,6 +245,17 @@ class HttpTests(unittest.TestCase):
                     code, body = 403, {"status": "NOT_AUTHORIZED"}
                 if "2026-12-03" in self.path:
                     body = {"status": "OK", "resultsCount": 0}
+                if self.path.startswith("/nasdaq-rows"):
+                    body = {"data": {"rows": [
+                        {"symbol": "AAPL", "marketCap": "3,500,000,000,000.00"},
+                        {"symbol": "BRK/B", "marketCap": "1000000000000"},
+                        {"symbol": "ABR^D", "marketCap": "500000000"},
+                        {"symbol": "NOCAP", "marketCap": ""},
+                        {"symbol": "ZERO", "marketCap": "0.00"}]}}
+                if self.path.startswith("/nasdaq-table"):
+                    body = {"data": {"table": {"rows": [{"symbol": "MSFT ", "marketCap": "3,000,000,000,000"}]}}}
+                if self.path.startswith("/nasdaq-broken"):
+                    code, body = 500, {"error": "x"}
                 data = json.dumps(body).encode()
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
@@ -212,6 +285,17 @@ class HttpTests(unittest.TestCase):
         self.assertIn("adjusted=true", path)
         self.assertNotIn("secret", path)
         self.assertEqual(auth, "Bearer secret")
+
+    def test_market_caps(self):
+        base = sg.API_BASE
+        caps = sg.fetch_market_caps(base + "/nasdaq-rows")
+        self.assertEqual(caps, {"AAPL": 3.5e12, "BRK.B": 1e12})
+        self.assertEqual(sg.fetch_market_caps(base + "/nasdaq-table"), {"MSFT": 3e12})
+        real_sleep, sg.time.sleep = sg.time.sleep, lambda s: None
+        try:
+            self.assertIsNone(sg.fetch_market_caps(base + "/nasdaq-broken"))
+        finally:
+            sg.time.sleep = real_sleep
 
     def test_errors(self):
         with self.assertRaises(sg.ApiError):

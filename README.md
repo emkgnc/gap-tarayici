@@ -5,18 +5,29 @@ Son 5 işlem gününde **full gap** yapan ABD hisselerini bulur ve bir web sayfa
 - **Yukarı full gap:** gap günündeki en düşük fiyat, önceki günün en yüksek fiyatının üstünde.
 - **Aşağı full gap:** gap günündeki en yüksek fiyat, önceki günün en düşük fiyatının altında.
 
-Her gap için boşluğun büyüklüğünü, açılış farkını, boşluğun sonraki günlerde dolup dolmadığını ve gap'ten bu yana fiyat hareketini gösterir.
+Her gap için boşluğun büyüklüğünü, açılış farkını, boşluğun sonraki günlerde dolup dolmadığını, gap'ten bu yana fiyat hareketini, piyasa değerini, ADR'ı ve ortalama hacmi gösterir.
+
+Sayfa açıldığında hazır gelen filtreler:
+- Piyasa değeri en az **50 milyon $**
+- ADR (20 gün) **%3,5'ten büyük**
+- 20 günlük ortalama hacim en az **500 bin** hisse
+- Fiyat en az **1 $**
+
+Hepsi sayfadan değiştirilebilir. "Varsayılan filtreler" düğmesi bu ayarlara geri döner.
 
 ## Nasıl çalışır
 
 ```
 GitHub Actions (her gün 09:00 ve 17:30 TR)
-   └─ scan_gaps.py → Massive API'den son 6 işlem gününün verisi
+   └─ scan_gaps.py → Massive API'den son 20 işlem gününün fiyatları
+                   → Nasdaq hisse tarayıcısından piyasa değerleri
         └─ docs/data.js → GitHub Pages'teki sayfa (docs/index.html)
 ```
 
-- Veri: [Massive](https://massive.com) (eski adıyla Polygon.io) **Grouped Daily** uç noktası. Tek istekte bir günün bütün ABD hisseleri gelir, yani bir tarama 6 istekle biter.
-- Ücretsiz planda dakikada 5 istek hakkı var. Script istekler arasında bekler, bu yüzden bir tarama 1–2 dakika sürer.
+- Fiyatlar: [Massive](https://massive.com) (eski adıyla Polygon.io) **Grouped Daily** uç noktası. Tek istekte bir günün bütün ABD hisseleri gelir. Gap'ler son 5 güne bakılarak bulunur; ADR ve ortalama hacim için 20 gün çekilir.
+- Ücretsiz planda dakikada 5 istek hakkı var. Script istekler arasında bekler, bu yüzden bir tarama 4–5 dakika sürer.
+- Piyasa değeri: Nasdaq'ın herkese açık hisse tarayıcısı verisi (NYSE, Nasdaq, AMEX). Resmi bir API değildir. Alınamadığı bir taramada liste yine oluşur; sayfa bir uyarı gösterir ve piyasa değeri filtresini uygulamaz.
+- **ADR%** = 100 × (son 20 günde ortalama(en yüksek / en düşük) − 1). 10 günden az verisi olan yeni hisselerde hesaplanmaz.
 - Script sadece Python'un kendi kütüphanelerini kullanır, `pip install` gerekmez.
 
 ## Kurulum (bir kez, ~10 dakika)
@@ -55,8 +66,10 @@ Testler: `python3 -m unittest -v test_scan_gaps.py`
 | `WINDOW_DAYS` | 5 | Kaç işlem gününe bakılır |
 | `MIN_PRICE` | 1.0 | Gap günü kapanışı 1 $ altındaki hisseler alınmaz |
 | `MIN_VOLUME` | 50 000 | Gap günü hacmi bunun altındakiler alınmaz |
+| `MIN_AVG_VOLUME` | 100 000 | 20 günlük ortalama hacmi bunun altındakiler alınmaz |
+| `ADR_DAYS` | 20 | ADR ve ortalama hacmin hesaplandığı gün sayısı |
 
-Sayfadaki filtreler bunların üstüne ek daraltma yapar: yön, dolma durumu, gün, en az gap %, hacim, fiyat, hisse arama.
+Sayfadaki filtreler bunların üstüne ek daraltma yapar: yön, dolma durumu, gün, en az gap %, piyasa değeri, ADR, ortalama hacim, fiyat, hisse arama.
 
 ## Zamanlama hakkında bilinmesi gerekenler
 
@@ -68,6 +81,6 @@ Sayfadaki filtreler bunların üstüne ek daraltma yapar: yön, dolma durumu, g�
 
 ## Sınırlar
 
-- ETF'ler, varantlar ve tercihli hisseler de listede olabilir. Grouped Daily verisi hisse türünü söylemez.
+- ETF, varant ve tercihli hisselerin piyasa değeri olmadığı için, piyasa değeri filtresi açıkken listede görünmezler.
 - Fiyatlar bölünmelere göre düzeltilmiştir (`adjusted=true`).
 - Yatırım tavsiyesi değildir.
