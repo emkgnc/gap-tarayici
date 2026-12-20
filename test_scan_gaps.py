@@ -129,9 +129,9 @@ class StatsTests(unittest.TestCase):
         self.assertEqual(g["mc"], 750_000_000)
         self.assertEqual(g["av"], int((19 * 800_000 + 3_000_000) / 20))
         self.assertAlmostEqual(g["adr"], round(((18 * 1.04 + 12.4 / 12.0 + 11.5 / 10.9) / 20 - 1) * 100, 2))  # 3. gün de son 20 günün içinde
-        res = sg.build_output(days, {"A": 7.5e8})
+        res = sg.build_output(days, {"A": 7.5e8}, "SEC")
         self.assertEqual(len(res["days"]), 5)
-        self.assertEqual((res["mcap_source"], res["mcap_count"]), ("Nasdaq", 1))
+        self.assertEqual((res["mcap_source"], res["mcap_count"]), ("SEC", 1))
         self.assertIsNone(sg.build_output(days, None)["mcap_source"])
         self.assertIsNone(sg.find_gaps(days)[0]["mc"])
 
@@ -141,6 +141,119 @@ class StatsTests(unittest.TestCase):
         self.assertEqual(sg.parse_money(3000), 3000.0)
         for v in ("", "0.00", None, "NA"):
             self.assertIsNone(sg.parse_money(v))
+
+
+class SecTests(unittest.TestCase):
+    def test_recent_quarters(self):
+        self.assertEqual(sg.recent_quarters(date(2026, 12, 20)), ["CY2026Q4I", "CY2026Q3I", "CY2026Q2I", "CY2026Q1I"])
+        self.assertEqual(sg.recent_quarters(date(2027, 2, 1), 2), ["CY2027Q1I", "CY2026Q4I"])
+
+    def test_user_agent(self):
+        old = {k: os.environ.pop(k, None) for k in ("SEC_USER_AGENT", "GITHUB_REPOSITORY_OWNER")}
+        try:
+            os.environ["GITHUB_REPOSITORY_OWNER"] = "emkgnc"
+            self.assertEqual(sg.sec_user_agent(), "gap-tarayici emkgnc@users.noreply.github.com")
+            os.environ["SEC_USER_AGENT"] = "Ad Soyad ad@ornek.com"
+            self.assertEqual(sg.sec_user_agent(), "Ad Soyad ad@ornek.com")
+        finally:
+            for k, v in old.items():
+                os.environ.pop(k, None)
+                if v is not None:
+                    os.environ[k] = v
+
+    def test_caps_from_shares_times_close(self):
+        calls = []
+        def get(url, headers):
+            calls.append((url, headers["User-Agent"]))
+            if url == "T":
+                return {"0": {"cik_str": 1, "ticker": "AAA"}, "1": {"cik_str": 2, "ticker": "BRK-B"},
+                        "2": {"cik_str": 3, "ticker": "OLD"}, "3": {"cik_str": 4, "ticker": "NOSH"}}
+            if url == "F-CY2026Q4I":
+                return {"data": [{"cik": 1, "end": "2026-10-30", "val": 1_000_000},
+                                 {"cik": 2, "end": "2026-10-20", "val": 2_000_000}]}
+            if url == "F-CY2026Q3I":
+                return {"data": [{"cik": 1, "end": "2026-07-30", "val": 900_000},   # eski, kullanılmaz
+                                 {"cik": 3, "end": "2026-08-01", "val": 5_000_000},
+                                 {"cik": 4, "end": "2026-08-01", "val": 0}]}
+            raise OSError("404")
+        bars = {"AAA": bar(10, 10, 10, 10), "BRK.B": bar(500, 500, 500, 500), "OLD": bar(2, 2, 2, 2),
+                "NOSH": bar(5, 5, 5, 5), "ETF": bar(50, 50, 50, 50)}
+        caps = sg.fetch_sec_caps(bars, date(2026, 12, 20), get=get, tickers_url="T", frames_url="F-{period}", pause=0)
+        self.assertEqual(caps, {"AAA": 10_000_000, "BRK.B": 1_000_000_000, "OLD": 10_000_000})
+        self.assertEqual(len(calls), 5)                      # liste + 4 çeyrek
+        self.assertTrue(all("@" in ua for _, ua in calls))   # iletişim adresi var
+
+    def test_sec_down_returns_none(self):
+        def get(url, headers):
+            raise OSError("bağlantı yok")
+        self.assertIsNone(sg.fetch_sec_caps({"A": FLAT}, date(2026, 12, 20), get=get, pause=0))
+
+
+def para_days(path, vols=None, opens_gap=True, n=22):
+    """Son len(path) gün kapanışları path olan tek hisse; öncesi 10'da yatay (günlük aralık %4)."""
+    closes = [10.0] * (n - len(path)) + list(path)
+    vols = vols or [1_000_000] * n
+    def day(i):
+        c = closes[i]
+        prev = closes[i - 1] if i else c
+        o = prev * (1.01 if c > prev else 0.99) if (opens_gap and c != prev) else prev
+        h, l = max(o, c) * 1.02, min(o, c) / 1.02
+        return {"P": {"o": o, "h": h, "l": l, "c": c, "v": vols[i]}}
+    return many_days(n, day)
+
+
+class ParabolicTests(unittest.TestCase):
+    def test_short_candidate_full_checklist(self):
+        path = [10, 10.5, 11.5, 13.5, 17.0]            # son 4 gün yükseliş, hızlanarak
+        vols = [1_000_000] * 19 + [2_000_000, 3_000_000, 5_000_000]
+        r = sg.parabolic_row(para_days(path, vols), "P", 2e8)
+        self.assertEqual((r["side"], r["chg"], r["streak"]), ("short", 70.0, 4))
+        self.assertEqual(r["k"], [1, 1, 1, 1, 1])
+        self.assertEqual(r["score"], 5)
+        self.assertEqual(r["gaps"], 4)
+        self.assertEqual(r["mc"], 200_000_000)
+        self.assertEqual(len(r["sp"]), 10)
+        self.assertEqual(r["sp"][-1], 17.0)
+        self.assertAlmostEqual(r["fx"], round((17.0 / (17.0 * 1.02) - 1) * 100, 2))
+        sma = (6 * 10 + 10.5 + 11.5 + 13.5 + 17.0) / 10
+        self.assertEqual(r["d10"], round((17.0 / sma - 1) * 100, 2))
+        self.assertEqual(r["ext"], round(r["d10"] / r["adr"], 2))
+
+    def test_long_candidate(self):
+        path = [10, 9.5, 8.5, 7.0]
+        r = sg.parabolic_row(para_days(path), "P", None)
+        self.assertEqual((r["side"], r["chg"], r["streak"]), ("long", -30.0, 3))
+        self.assertEqual(r["k"][0], 1)          # 3 düşüş günü
+        self.assertEqual(r["k"][2], 0)          # hacim artmadı
+        self.assertIsNone(r["mc"])
+        self.assertGreater(r["fx"], 0)          # 5 günün dibinin üstünde
+
+    def test_small_move_and_thin_or_short_history_skipped(self):
+        self.assertIsNone(sg.parabolic_row(para_days([10, 10.5, 11, 11.5]), "P", None))   # +%15
+        thin = para_days([10, 12, 14, 17], vols=[50_000] * 22)
+        self.assertIsNone(sg.parabolic_row(thin, "P", None))
+        days = para_days([10, 12, 14, 17])
+        del days[-3][1]["P"]                    # bir gün eksik
+        self.assertIsNone(sg.parabolic_row(days, "P", None))
+
+    def test_streak_breaks(self):
+        r = sg.parabolic_row(para_days([10, 13, 12.5, 14, 15]), "P", None)
+        self.assertEqual(r["streak"], 2)
+        self.assertEqual(r["k"][0], 0)
+
+    def test_output_and_sorting(self):
+        a = para_days([10, 10.5, 11.5, 13.5, 17.0], [1_000_000] * 19 + [2_000_000, 3_000_000, 5_000_000])
+        b = para_days([10, 12, 14, 16])
+        days = [(d, {"A": x["P"], "B": y["P"], "FLAT": FLAT}) for (d, x), (_, y) in zip(a, b)]
+        res = sg.build_parabolic_output(days, {"A": 1e9}, "SEC")
+        self.assertEqual([r["t"] for r in res["rows"]], ["A", "B"])   # önce kriter sayısı
+        self.assertEqual((res["count_short"], res["count_long"]), (2, 0))
+        self.assertEqual(res["base_day"], days[-6][0].isoformat())
+        self.assertEqual(res["mcap_source"], "SEC")
+        with tempfile.TemporaryDirectory() as tmp:
+            sg.write_outputs(res, tmp, "parabolic.json", "parabolic.js", "PARA_DATA")
+            with open(os.path.join(tmp, "parabolic.js"), encoding="utf-8") as fh:
+                self.assertTrue(fh.read().startswith("window.PARA_DATA={"))
 
 
 class Fetcher:
@@ -288,12 +401,12 @@ class HttpTests(unittest.TestCase):
 
     def test_market_caps(self):
         base = sg.API_BASE
-        caps = sg.fetch_market_caps(base + "/nasdaq-rows")
+        caps = sg.fetch_nasdaq_caps(base + "/nasdaq-rows")
         self.assertEqual(caps, {"AAPL": 3.5e12, "BRK.B": 1e12})
-        self.assertEqual(sg.fetch_market_caps(base + "/nasdaq-table"), {"MSFT": 3e12})
+        self.assertEqual(sg.fetch_nasdaq_caps(base + "/nasdaq-table"), {"MSFT": 3e12})
         real_sleep, sg.time.sleep = sg.time.sleep, lambda s: None
         try:
-            self.assertIsNone(sg.fetch_market_caps(base + "/nasdaq-broken"))
+            self.assertIsNone(sg.fetch_nasdaq_caps(base + "/nasdaq-broken"))
         finally:
             sg.time.sleep = real_sleep
 

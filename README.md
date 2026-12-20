@@ -1,6 +1,10 @@
-# Full gap tarayıcı (ABD hisseleri)
+# Full gap ve parabolik hareket tarayıcı (ABD hisseleri)
 
-Son 5 işlem gününde **full gap** yapan ABD hisselerini bulur ve bir web sayfasında listeler.
+Sitede iki sayfa var:
+- **Full gap** (`docs/index.html`): son 5 işlem gününde full gap yapan hisseler.
+- **Parabolik hareket** (`docs/parabolik.html`): son 5 işlem gününde aşırı yükselen (parabolic short adayı) ya da sert düşen (parabolic long adayı) hisseler.
+
+## Full gap sayfası
 
 - **Yukarı full gap:** gap günündeki en düşük fiyat, önceki günün en yüksek fiyatının üstünde.
 - **Aşağı full gap:** gap günündeki en yüksek fiyat, önceki günün en düşük fiyatının altında.
@@ -15,18 +19,41 @@ Sayfa açıldığında hazır gelen filtreler:
 
 Hepsi sayfadan değiştirilebilir. "Varsayılan filtreler" düğmesi bu ayarlara geri döner.
 
+## Parabolik hareket sayfası
+
+5 günlük değişim (son kapanış ÷ 5 işlem günü önceki kapanış) şirket büyüklüğüne göre kademeli eşikleri geçen hisseler:
+
+| Büyüklük | Short (yükseliş) | Long (düşüş) |
+|---|---|---|
+| Büyük (≥ 10 milyar $) | +%50 | −%20 |
+| Orta (2–10 milyar $) | +%100 | −%30 |
+| Küçük (< 2 milyar $) | +%200 | −%40 |
+
+Her hisse için 5 maddelik kontrol listesi (long tarafında yönler ters):
+1. Üst üste en az 3 yükseliş günü
+2. Son 3 günün en az 2'sinde günlük kazanç bir önceki günden büyük (hızlanma)
+3. Son 2 günde hacim art arda artmış
+4. Son 2 gün önceki kapanışın üstünde açılmış (gap)
+5. Fiyat 10 günlük ortalamadan en az 3 ADR uzakta
+
+Varsayılan filtreler: piyasa değeri en az **30 milyon $**, ADR **%3,5'ten büyük**, 20 günlük ortalama hacim en az **200 bin**, fiyat en az 1 $. Eşikler ve filtreler sayfadan değiştirilebilir. Taramaya baştan girmek için 5 günde en az %25 yükseliş ya da %15 düşüş gerekir.
+
+Veri gün sonu verisidir: sayfa gün içindeki tetik anını değil, izlenecek adayları gösterir.
+
 ## Nasıl çalışır
 
 ```
 GitHub Actions (her gün 09:00 ve 17:30 TR)
    └─ scan_gaps.py → Massive API'den son 20 işlem gününün fiyatları
-                   → Nasdaq hisse tarayıcısından piyasa değerleri
-        └─ docs/data.js → GitHub Pages'teki sayfa (docs/index.html)
+                   → SEC'ten hisse sayıları (piyasa değeri için)
+        ├─ docs/data.js      → full gap sayfası (docs/index.html)
+        └─ docs/parabolic.js → parabolik sayfa (docs/parabolik.html)
 ```
 
 - Fiyatlar: [Massive](https://massive.com) (eski adıyla Polygon.io) **Grouped Daily** uç noktası. Tek istekte bir günün bütün ABD hisseleri gelir. Gap'ler son 5 güne bakılarak bulunur; ADR ve ortalama hacim için 20 gün çekilir.
 - Ücretsiz planda dakikada 5 istek hakkı var. Script istekler arasında bekler, bu yüzden bir tarama 4–5 dakika sürer.
-- Piyasa değeri: Nasdaq'ın herkese açık hisse tarayıcısı verisi (NYSE, Nasdaq, AMEX). Resmi bir API değildir. Alınamadığı bir taramada liste yine oluşur; sayfa bir uyarı gösterir ve piyasa değeri filtresini uygulamaz.
+- Piyasa değeri: SEC'e bildirilen dolaşımdaki hisse sayısı (şirket raporlarının kapağındaki `dei:EntityCommonStockSharesOutstanding`) × son kapanış, yani yaklaşık değer. SEC'e ulaşılamazsa Nasdaq'ın hisse tarayıcısı denenir. İkisi de alınamazsa liste yine oluşur; sayfa bir uyarı gösterir ve piyasa değeri filtresini uygulamaz.
+- SEC isteklerde iletişim bilgisi ister. Script varsayılan olarak `gap-tarayici <github-kullanıcı-adın>@users.noreply.github.com` gönderir. İstersen repoda Settings → Secrets and variables → Actions → **Variables** altına `SEC_USER_AGENT` adıyla `Ad Soyad e-posta@adresin.com` ekleyip workflow'a geçirebilirsin.
 - **ADR%** = 100 × (son 20 günde ortalama(en yüksek / en düşük) − 1). 10 günden az verisi olan yeni hisselerde hesaplanmaz.
 - Script sadece Python'un kendi kütüphanelerini kullanır, `pip install` gerekmez.
 
