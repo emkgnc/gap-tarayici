@@ -1,0 +1,26 @@
+name: Teşhis (geçici)
+on:
+  push:
+    branches: [teshis]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+      - name: Python ile kaynak testleri
+        env:
+          MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
+        run: python3 teshis.py
+      - name: curl ile SEC ve Nasdaq
+        run: |
+          UA="gap-tarayici emkgnc@users.noreply.github.com"
+          echo "SEC curl:"; curl -s -o /dev/null -w "%{http_code} %{time_total}s %{size_download}B\n" -m 25 -H "User-Agent: $UA" -H "Accept-Encoding: gzip, deflate" https://www.sec.gov/files/company_tickers.json || true
+          echo "Nasdaq curl:"; curl -s -o /tmp/nq.json -w "%{http_code} %{time_total}s %{size_download}B http%{http_version}\n" -m 30 --compressed \
+            -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36" \
+            -H "Accept: application/json, text/plain, */*" -H "Accept-Language: en-US,en;q=0.9" \
+            -H "Origin: https://www.nasdaq.com" -H "Referer: https://www.nasdaq.com/" \
+            "https://api.nasdaq.com/api/screener/stocks?download=true" || true
+          head -c 300 /tmp/nq.json 2>/dev/null; echo
