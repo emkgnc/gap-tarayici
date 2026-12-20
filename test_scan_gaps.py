@@ -129,64 +129,18 @@ class StatsTests(unittest.TestCase):
         self.assertEqual(g["mc"], 750_000_000)
         self.assertEqual(g["av"], int((19 * 800_000 + 3_000_000) / 20))
         self.assertAlmostEqual(g["adr"], round(((18 * 1.04 + 12.4 / 12.0 + 11.5 / 10.9) / 20 - 1) * 100, 2))  # 3. gün de son 20 günün içinde
-        res = sg.build_output(days, {"A": 7.5e8}, "SEC")
+        res = sg.build_output(days, {"A": 7.5e8}, "Massive")
         self.assertEqual(len(res["days"]), 5)
-        self.assertEqual((res["mcap_source"], res["mcap_count"]), ("SEC", 1))
+        self.assertEqual((res["mcap_source"], res["mcap_count"]), ("Massive", 1))
+        self.assertEqual(res["gaps"][0]["mq"], 0)          # known verilmezse bekleyen yok
+        res = sg.build_output(days, {}, "Massive", known=set())
+        self.assertEqual((res["gaps"][0]["mq"], res["mcap_pending"]), (1, 1))
+        res = sg.build_output(days, {"A": 7.5e8}, "Massive", known={"A"})
+        self.assertEqual((res["gaps"][0]["mq"], res["mcap_pending"]), (0, 0))
         self.assertIsNone(sg.build_output(days, None)["mcap_source"])
         self.assertIsNone(sg.find_gaps(days)[0]["mc"])
 
-    def test_parse_money(self):
-        self.assertEqual(sg.parse_money("1,234,567.50"), 1234567.5)
-        self.assertEqual(sg.parse_money("$2.5"), 2.5)
-        self.assertEqual(sg.parse_money(3000), 3000.0)
-        for v in ("", "0.00", None, "NA"):
-            self.assertIsNone(sg.parse_money(v))
 
-
-class SecTests(unittest.TestCase):
-    def test_recent_quarters(self):
-        self.assertEqual(sg.recent_quarters(date(2026, 12, 20)), ["CY2026Q4I", "CY2026Q3I", "CY2026Q2I", "CY2026Q1I"])
-        self.assertEqual(sg.recent_quarters(date(2027, 2, 1), 2), ["CY2027Q1I", "CY2026Q4I"])
-
-    def test_user_agent(self):
-        old = {k: os.environ.pop(k, None) for k in ("SEC_USER_AGENT", "GITHUB_REPOSITORY_OWNER")}
-        try:
-            os.environ["GITHUB_REPOSITORY_OWNER"] = "emkgnc"
-            self.assertEqual(sg.sec_user_agent(), "gap-tarayici emkgnc@users.noreply.github.com")
-            os.environ["SEC_USER_AGENT"] = "Ad Soyad ad@ornek.com"
-            self.assertEqual(sg.sec_user_agent(), "Ad Soyad ad@ornek.com")
-        finally:
-            for k, v in old.items():
-                os.environ.pop(k, None)
-                if v is not None:
-                    os.environ[k] = v
-
-    def test_caps_from_shares_times_close(self):
-        calls = []
-        def get(url, headers):
-            calls.append((url, headers["User-Agent"]))
-            if url == "T":
-                return {"0": {"cik_str": 1, "ticker": "AAA"}, "1": {"cik_str": 2, "ticker": "BRK-B"},
-                        "2": {"cik_str": 3, "ticker": "OLD"}, "3": {"cik_str": 4, "ticker": "NOSH"}}
-            if url == "F-CY2026Q4I":
-                return {"data": [{"cik": 1, "end": "2026-10-30", "val": 1_000_000},
-                                 {"cik": 2, "end": "2026-10-20", "val": 2_000_000}]}
-            if url == "F-CY2026Q3I":
-                return {"data": [{"cik": 1, "end": "2026-07-30", "val": 900_000},   # eski, kullanılmaz
-                                 {"cik": 3, "end": "2026-08-01", "val": 5_000_000},
-                                 {"cik": 4, "end": "2026-08-01", "val": 0}]}
-            raise OSError("404")
-        bars = {"AAA": bar(10, 10, 10, 10), "BRK.B": bar(500, 500, 500, 500), "OLD": bar(2, 2, 2, 2),
-                "NOSH": bar(5, 5, 5, 5), "ETF": bar(50, 50, 50, 50)}
-        caps = sg.fetch_sec_caps(bars, date(2026, 12, 20), get=get, tickers_url="T", frames_url="F-{period}", pause=0)
-        self.assertEqual(caps, {"AAA": 10_000_000, "BRK.B": 1_000_000_000, "OLD": 10_000_000})
-        self.assertEqual(len(calls), 5)                      # liste + 4 çeyrek
-        self.assertTrue(all("@" in ua for _, ua in calls))   # iletişim adresi var
-
-    def test_sec_down_returns_none(self):
-        def get(url, headers):
-            raise OSError("bağlantı yok")
-        self.assertIsNone(sg.fetch_sec_caps({"A": FLAT}, date(2026, 12, 20), get=get, pause=0))
 
 
 def para_days(path, vols=None, opens_gap=True, n=22):
@@ -245,15 +199,75 @@ class ParabolicTests(unittest.TestCase):
         a = para_days([10, 10.5, 11.5, 13.5, 17.0], [1_000_000] * 19 + [2_000_000, 3_000_000, 5_000_000])
         b = para_days([10, 12, 14, 16])
         days = [(d, {"A": x["P"], "B": y["P"], "FLAT": FLAT}) for (d, x), (_, y) in zip(a, b)]
-        res = sg.build_parabolic_output(days, {"A": 1e9}, "SEC")
+        res = sg.build_parabolic_output(days, {"A": 1e9}, "Massive", known={"A"})
         self.assertEqual([r["t"] for r in res["rows"]], ["A", "B"])   # önce kriter sayısı
         self.assertEqual((res["count_short"], res["count_long"]), (2, 0))
         self.assertEqual(res["base_day"], days[-6][0].isoformat())
-        self.assertEqual(res["mcap_source"], "SEC")
+        self.assertEqual(res["mcap_source"], "Massive")
+        self.assertEqual([r["mq"] for r in res["rows"]], [0, 1])       # B henüz sorgulanmadı
+        self.assertEqual(res["mcap_pending"], 1)
         with tempfile.TemporaryDirectory() as tmp:
             sg.write_outputs(res, tmp, "parabolic.json", "parabolic.js", "PARA_DATA")
             with open(os.path.join(tmp, "parabolic.js"), encoding="utf-8") as fh:
                 self.assertTrue(fh.read().startswith("window.PARA_DATA={"))
+
+
+class MarketCapCacheTests(unittest.TestCase):
+    TODAY = date(2026, 12, 20)
+
+    def test_plan_order_missing_then_stale(self):
+        cache = {"OLD": {"s": 1, "type": "CS", "d": "2026-09-01"},     # 110 gün: eski
+                 "NEW": {"s": 1, "type": "CS", "d": "2026-12-01"}}
+        order = sg.plan_lookups(cache, self.TODAY, [["P1", "OLD", "NEW"], ["G1", "P1", "G2"]])
+        self.assertEqual(order, ["P1", "G1", "G2", "OLD"])
+
+    def test_run_lookups_respects_time_and_errors(self):
+        now = [0.0]
+        def sleep(s): now[0] += s
+        calls = []
+        def fetch(t, key):
+            calls.append(t)
+            if t == "BAD":
+                raise sg.ApiError("sunucu hatası")
+            return {"type": "CS", "s": 100.0}
+        cache = {}
+        n = sg.run_lookups(["A", "B", "C", "D"], cache, "k", self.TODAY, minutes=0.5,
+                           fetch=fetch, sleep=sleep, clock=lambda: now[0])
+        self.assertEqual(n, 2)                      # 12,5 sn aralıkla 30 sn'ye 2 sorgu sığar
+        self.assertEqual(cache["A"], {"s": 100.0, "type": "CS", "d": "2026-12-20"})
+        cache = {}
+        n = sg.run_lookups(["A", "BAD", "C"], cache, "k", self.TODAY, minutes=10,
+                           fetch=fetch, sleep=sleep, clock=lambda: now[0])
+        self.assertEqual((n, sorted(cache)), (1, ["A"]))   # hata olunca durur
+
+    def test_market_caps_only_stocks(self):
+        cache = {"A": {"s": 1e6, "type": "CS", "d": "x"}, "AD": {"s": 2e6, "type": "ADRC", "d": "x"},
+                 "E": {"s": 5e6, "type": "ETF", "d": "x"}, "Z": {"s": 0, "type": "CS", "d": "x"},
+                 "N": {"s": 0, "type": None, "d": "x"}}
+        bars = {t: bar(10, 10, 10, 10) for t in ("A", "AD", "E", "Z", "N", "NEW")}
+        self.assertEqual(sg.market_caps(cache, bars), {"A": 1e7, "AD": 2e7})
+
+    def test_save_and_load(self):
+        cache = {"B": {"s": 2.0, "type": "CS", "d": "2026-12-20"}, "A": {"s": 0.0, "type": None, "d": "2026-12-20"}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "data", "shares.json")
+            self.assertEqual(sg.load_shares(path), {})
+            sg.save_shares(cache, path)
+            self.assertEqual(sg.load_shares(path), cache)
+            with open(path, encoding="utf-8") as fh:
+                self.assertEqual(len(fh.read().splitlines()), 4)   # her hisse ayrı satırda
+            with open(path, "w") as fh:
+                fh.write("bozuk")
+            self.assertEqual(sg.load_shares(path), {})
+
+    def test_lookup_groups_priority(self):
+        gaps = [{"t": "G_OK", "adr": 5, "av": 600_000, "c": 5}, {"t": "G_LOW", "adr": 5, "av": 300_000, "c": 5},
+                {"t": "G_SLOW", "adr": 2, "av": 900_000, "c": 5}]
+        para = [{"t": "P_SMALL", "chg": 30, "adr": 6, "av": 250_000, "c": 3},
+                {"t": "P_BIG", "chg": 300, "adr": 6, "av": 250_000, "c": 3},
+                {"t": "P_THIN", "chg": 80, "adr": 6, "av": 150_000, "c": 3}]
+        order = sg.plan_lookups({}, self.TODAY, sg.lookup_groups(gaps, para))
+        self.assertEqual(order, ["P_BIG", "P_SMALL", "G_OK", "P_THIN", "G_LOW", "G_SLOW"])
 
 
 class Fetcher:
@@ -358,6 +372,13 @@ class HttpTests(unittest.TestCase):
                     code, body = 403, {"status": "NOT_AUTHORIZED"}
                 if "2026-12-03" in self.path:
                     body = {"status": "OK", "resultsCount": 0}
+                if self.path.startswith("/v3/reference/tickers/AAPL"):
+                    body = {"status": "OK", "results": {"ticker": "AAPL", "type": "CS",
+                            "share_class_shares_outstanding": 14532182000, "market_cap": 4.9e12}}
+                if self.path.startswith("/v3/reference/tickers/OLDW"):
+                    body = {"status": "OK", "results": {"ticker": "OLDW", "type": "WARRANT", "weighted_shares_outstanding": 500}}
+                if self.path.startswith("/v3/reference/tickers/NOPE"):
+                    code, body = 404, {"status": "NOT_FOUND"}
                 if self.path.startswith("/nasdaq-rows"):
                     body = {"data": {"rows": [
                         {"symbol": "AAPL", "marketCap": "3,500,000,000,000.00"},
@@ -399,16 +420,14 @@ class HttpTests(unittest.TestCase):
         self.assertNotIn("secret", path)
         self.assertEqual(auth, "Bearer secret")
 
-    def test_market_caps(self):
-        base = sg.API_BASE
-        caps = sg.fetch_nasdaq_caps(base + "/nasdaq-rows")
-        self.assertEqual(caps, {"AAPL": 3.5e12, "BRK.B": 1e12})
-        self.assertEqual(sg.fetch_nasdaq_caps(base + "/nasdaq-table"), {"MSFT": 3e12})
-        real_sleep, sg.time.sleep = sg.time.sleep, lambda s: None
-        try:
-            self.assertIsNone(sg.fetch_nasdaq_caps(base + "/nasdaq-broken"))
-        finally:
-            sg.time.sleep = real_sleep
+    def test_overview(self):
+        self.assertEqual(sg.fetch_overview("AAPL", "secret"), {"type": "CS", "s": 14532182000.0})
+        path, auth = self.seen[-1]
+        self.assertEqual((path, auth), ("/v3/reference/tickers/AAPL", "Bearer secret"))
+        self.assertEqual(sg.fetch_overview("OLDW", "k"), {"type": "WARRANT", "s": 500.0})
+        self.assertEqual(sg.fetch_overview("NOPE", "k"), {"type": None, "s": 0.0})
+        sg.fetch_overview("BRK.B", "k")
+        self.assertEqual(self.seen[-1][0], "/v3/reference/tickers/BRK.B")
 
     def test_errors(self):
         with self.assertRaises(sg.ApiError):

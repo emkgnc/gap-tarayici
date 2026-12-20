@@ -188,7 +188,7 @@ tbody tr:hover{background:var(--soft)}
       <dt>Hacim / ort.</dt>
       <dd>Üstte gap günündeki hacim, altta son 20 işlem gününün ortalama hacmi.</dd>
       <dt>Piyasa değeri</dt>
-      <dd>SEC'e bildirilen dolaşımdaki hisse sayısı × son kapanış (yaklaşık). ETF, varant ve tercihli hisselerin piyasa değeri olmadığı için bu filtre açıkken listede görünmezler.</dd>
+      <dd>Massive'dan alınan dolaşımdaki hisse sayısı × son kapanış. Hisse sayıları her taramada sırayla sorgulanır (dakikada 5 hisse); henüz sorgulanmamış hisseler "…" görünür ve piyasa değeri filtresinden muaf tutulur. ETF, varant ve tercihli hisseler bu filtre açıkken listede görünmez.</dd>
     </dl>
     <p class="fine" id="fine">Veri: Massive gün sonu verisi, bölünmelere göre düzeltilmiş. Tarama her gün 09:00 ve 17:30'da (Türkiye saati) çalışır; ücretsiz planda o günün verisi olmadığı için liste en son biten işlem gününe kadardır. Taramaya baştan alınmayanlar: fiyatı 1 $ altı, gap günü hacmi 50 bin altı ve 20 günlük ortalama hacmi 100 bin altı olan hisseler. Yatırım tavsiyesi değildir.</p>
   </section>
@@ -250,6 +250,7 @@ function start(data) {
   const notes = [];
   if (!hasStats) notes.push('Bu veri ADR ve ortalama hacim içermiyor; bu filtreler bir sonraki taramadan sonra çalışır.');
   else if (!hasCap) notes.push('Piyasa değeri bu taramada alınamadı; piyasa değeri filtresi şimdilik uygulanmıyor.');
+  else if (data.mcap_pending) notes.push(`${fInt.format(data.mcap_pending)} hissenin piyasa değeri henüz sorgulanmadı; her taramada tamamlanıyor. Bunlar listede "…" ile görünür ve piyasa değeri filtresinden muaf tutulur.`);
   $('warn').textContent = notes.join(' ');
   $('warn').hidden = !notes.length;
   syncControls();
@@ -299,7 +300,7 @@ function baseRows() {
     (F.st === 'all' || g.st === F.st) &&
     Math.abs(g.gap) >= num(F.mingap) &&
     g.c >= num(F.minpx) &&
-    (!hasCap || !mincap || (g.mc != null && g.mc >= mincap)) &&
+    (!hasCap || !mincap || g.mq || (g.mc != null && g.mc >= mincap)) &&
     (!hasStats || !minadr || (g.adr != null && g.adr > minadr)) &&
     (!hasStats || !avgvol || (g.av != null && g.av >= avgvol)) &&
     (!q || g.t.toUpperCase().includes(q)));
@@ -329,7 +330,7 @@ function row(g) {
     <td><span class="fill ${esc(g.st)}"><span class="meter"><i style="width:${Math.max(0, Math.min(100, +g.fill))}%"></i></span><small>${fill}</small></span></td>
     <td class="r num ${g.since > 0 ? 'up' : g.since < 0 ? 'down' : ''}">${pct(g.since)}</td>
     <td class="r num">${usd(g.last)}</td>
-    <td class="r num">${fCap(g.mc)}</td>
+    <td class="r num">${g.mq ? '<span title="Henüz sorgulanmadı">…</span>' : fCap(g.mc)}</td>
     <td class="r num">${g.adr != null ? pct(g.adr).replace('+', '') : '—'}</td>
     <td class="r num">${fVol.format(g.v)}${g.av ? `<span class="sub">ort. ${fVol.format(g.av)}</span>` : ''}</td>
   </tr>`;

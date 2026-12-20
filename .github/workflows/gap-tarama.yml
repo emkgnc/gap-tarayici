@@ -6,6 +6,11 @@ on:
     - cron: "0 6 * * *"     # 09:00 Türkiye
     - cron: "30 14 * * *"   # 17:30 Türkiye
   workflow_dispatch:         # Actions sekmesinden elle çalıştırmak için
+    inputs:
+      sorgu_dakika:
+        description: "Piyasa değeri sorgularına en fazla kaç dakika ayrılsın? Boş bırakırsan otomatik."
+        required: false
+        default: ""
   push:                      # sayfa ya da script değişince siteyi yenile
     branches: [main]
     paths:
@@ -25,7 +30,7 @@ concurrency:
 jobs:
   tara-ve-yayinla:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 240   # ilk çalışmada hisse sayıları ~3 saatte doldurulur
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -38,6 +43,7 @@ jobs:
       - name: Full gap taraması
         env:
           MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
+          LOOKUP_MINUTES: ${{ inputs.sorgu_dakika }}
         run: python3 scan_gaps.py
 
       # Sonucu repoya da kaydediyoruz: geçmiş kalır ve GitHub,
@@ -50,13 +56,15 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           mkdir -p "$RUNNER_TEMP/sonuc"
-          cp docs/data.js docs/gaps.json "$RUNNER_TEMP/sonuc/"
+          cp docs/data.js docs/gaps.json data/shares.json "$RUNNER_TEMP/sonuc/"
           kaydedildi=0
           for deneme in 1 2 3; do
             git fetch --depth 1 origin main
             git reset --hard origin/main
+            mkdir -p data
             cp "$RUNNER_TEMP/sonuc/data.js" "$RUNNER_TEMP/sonuc/gaps.json" docs/
-            git add docs/data.js docs/gaps.json
+            cp "$RUNNER_TEMP/sonuc/shares.json" data/
+            git add docs/data.js docs/gaps.json data/shares.json
             if git diff --staged --quiet; then
               echo "Değişiklik yok"
               kaydedildi=1

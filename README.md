@@ -45,15 +45,17 @@ Veri gün sonu verisidir: sayfa gün içindeki tetik anını değil, izlenecek a
 ```
 GitHub Actions (her gün 09:00 ve 17:30 TR)
    └─ scan_gaps.py → Massive API'den son 20 işlem gününün fiyatları
-                   → SEC'ten hisse sayıları (piyasa değeri için)
+                   → Massive'dan hisse sayıları (piyasa değeri için, data/shares.json'da saklanır)
         ├─ docs/data.js      → full gap sayfası (docs/index.html)
         └─ docs/parabolic.js → parabolik sayfa (docs/parabolik.html)
 ```
 
 - Fiyatlar: [Massive](https://massive.com) (eski adıyla Polygon.io) **Grouped Daily** uç noktası. Tek istekte bir günün bütün ABD hisseleri gelir. Gap'ler son 5 güne bakılarak bulunur; ADR ve ortalama hacim için 20 gün çekilir.
-- Ücretsiz planda dakikada 5 istek hakkı var. Script istekler arasında bekler, bu yüzden bir tarama 4–5 dakika sürer.
-- Piyasa değeri: SEC'e bildirilen dolaşımdaki hisse sayısı (şirket raporlarının kapağındaki `dei:EntityCommonStockSharesOutstanding`) × son kapanış, yani yaklaşık değer. SEC'e ulaşılamazsa Nasdaq'ın hisse tarayıcısı denenir. İkisi de alınamazsa liste yine oluşur; sayfa bir uyarı gösterir ve piyasa değeri filtresini uygulamaz.
-- SEC isteklerde iletişim bilgisi ister. Script varsayılan olarak `gap-tarayici <github-kullanıcı-adın>@users.noreply.github.com` gönderir. İstersen repoda Settings → Secrets and variables → Actions → **Variables** altına `SEC_USER_AGENT` adıyla `Ad Soyad e-posta@adresin.com` ekleyip workflow'a geçirebilirsin.
+- Ücretsiz planda dakikada 5 istek hakkı var. Script istekler arasında bekler: fiyatlar 4–5 dakika, piyasa değeri sorguları en fazla 12 dakika (ilk çalışmada ~3 saat) sürer.
+- Piyasa değeri = dolaşımdaki hisse sayısı × son kapanış. Hisse sayısı ve hisse türü (adi hisse, ETF, varant…) Massive'ın hisse bilgisi uç noktasından **hisse hisse** sorgulanır ve `data/shares.json` dosyasında saklanır; her hisse 60 günde bir yenilenir.
+- Dakikada 5 istek sınırı yüzünden her taramada sorgulara en fazla **12 dakika** ayrılır (önbellek boşken ilk çalışmada **170 dakika**). Önce sayfaların varsayılan filtrelerinden geçen adaylar sorgulanır. Henüz sorgulanmamış hisseler sayfada "…" görünür ve piyasa değeri filtresinden muaf tutulur.
+- Elle daha uzun doldurma: Actions → Gap taraması → Run workflow → "sorgu_dakika" kutusuna örneğin `120` yaz.
+- SEC ve Nasdaq denendi: ikisi de GitHub'ın sunucularından gelen istekleri geri çeviriyor, bu yüzden kullanılmıyor.
 - **ADR%** = 100 × (son 20 günde ortalama(en yüksek / en düşük) − 1). 10 günden az verisi olan yeni hisselerde hesaplanmaz.
 - Script sadece Python'un kendi kütüphanelerini kullanır, `pip install` gerekmez.
 

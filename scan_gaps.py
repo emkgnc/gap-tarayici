@@ -17,8 +17,10 @@ Her gap için ayrıca
   ADR%       : son 20 işlem gününde ortalama günlük aralık
                100 * (ortalama(en yüksek / en düşük) - 1)
   Ort. hacim : son 20 işlem gününün ortalama hacmi
-  Piyasa değ.: SEC'e bildirilen hisse sayısı × son kapanış (yaklaşık).
-               SEC'ten alınamazsa Nasdaq hisse tarayıcısı denenir.
+  Piyasa değ.: dolaşımdaki hisse sayısı × son kapanış. Hisse sayıları Massive'dan
+               hisse hisse sorgulanır ve data/shares.json'da saklanır (60 günde
+               bir yenilenir). Dakikada 5 istek sınırı yüzünden her taramada
+               sınırlı süre ayrılır; henüz sorgulanmamış hisseler "…" görünür.
 
 Parabolik hareket taraması (docs/parabolic.js)
   Son 5 işlem gününde sert yükselen (parabolic short adayı) ya da sert düşen
@@ -39,6 +41,7 @@ Veri
 Çıktı
   docs/gaps.json, docs/data.js            - full gap sayfası (index.html)
   docs/parabolic.json, docs/parabolic.js  - parabolik hareket sayfası (parabolik.html)
+  data/shares.json                        - hisse sayısı önbelleği
 
 Kullanım
   MASSIVE_API_KEY=anahtarın python3 scan_gaps.py
@@ -48,12 +51,12 @@ Sadece Python'un kendi kütüphaneleri kullanılır; pip install gerekmez.
 
 from __future__ import annotations
 
-import gzip
 import json
 import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -61,11 +64,7 @@ from zoneinfo import ZoneInfo
 # ---------------------------------------------------------------- ayarlar
 API_BASE = os.environ.get("MASSIVE_API_BASE", "https://api.massive.com")
 GROUPED_PATH = "/v2/aggs/grouped/locale/us/market/stocks/{day}"
-NASDAQ_URL = os.environ.get("NASDAQ_SCREENER_URL",
-                            "https://api.nasdaq.com/api/screener/stocks?download=true")
-SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
-SEC_FRAMES_URL = ("https://data.sec.gov/api/xbrl/frames/dei/"
-                  "EntityCommonStockSharesOutstanding/shares/{period}.json")
+OVERVIEW_PATH = "/v3/reference/tickers/{ticker}"
 
 WINDOW_DAYS = 5          # gap'lere kaç işlem günü geriye bakılır ("1 hafta")
 ADR_DAYS = 20            # ADR ve ortalama hacim kaç günden hesaplanır
@@ -184,143 +183,138 @@ def collect_days(api_key: str, today_ny: date, fetch=fetch_grouped,
 
 
 # ---------------------------------------------------------------- piyasa değeri
-def parse_money(value) -> float | None:
-    """'1,234,567.00' / '$1.2' / 1234 -> float; boş ya da 0 -> None."""
-    if value is None:
-        return None
-    try:
-        num = float(str(value).replace(",", "").replace("$", "").strip())
-    except ValueError:
-        return None
-    return num if num > 0 else None
+SHARES_FILE = os.path.join(HERE, "data", "shares.json")
+SHARES_MAX_AGE_DAYS = 60        # hisse sayısı bu kadar günden eskiyse yeniden sorgulanır
+STOCK_TYPES = {"CS", "ADRC", "OS", "NYRS", "GDR"}   # piyasa değeri anlamlı olan türler
+LOOKUP_MINUTES = 12             # normal taramada sorgulara ayrılan süre (dakika)
+BOOTSTRAP_MINUTES = 170         # önbellek neredeyse boşken (ilk doldurma) ayrılan süre
+BOOTSTRAP_BELOW = 300           # önbellekte bundan az hisse varsa ilk doldurma sayılır
 
 
-def http_get_json(url: str, headers: dict, timeout: int = 60):
-    req = urllib.request.Request(url, headers={**headers, "Accept-Encoding": "gzip"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read()
-        if (resp.headers.get("Content-Encoding") or "").lower() == "gzip":
-            raw = gzip.decompress(raw)
-    return json.loads(raw.decode("utf-8"))
-
-
-def sec_user_agent() -> str:
-    """SEC, isteklerde ad ve iletişim adresi ister."""
-    ua = os.environ.get("SEC_USER_AGENT", "").strip()
-    if ua:
-        return ua
-    owner = os.environ.get("GITHUB_REPOSITORY_OWNER", "").strip() or "gap-tarayici"
-    return f"gap-tarayici {owner}@users.noreply.github.com"
-
-
-def recent_quarters(today: date, n: int = 4) -> list[str]:
-    """Bugünden geriye n çeyrek: ['CY2026Q4I', 'CY2026Q3I', ...]"""
-    y, q = today.year, (today.month - 1) // 3 + 1
-    out = []
-    for _ in range(n):
-        out.append(f"CY{y}Q{q}I")
-        q -= 1
-        if q == 0:
-            y, q = y - 1, 4
-    return out
-
-
-def fetch_sec_caps(last_bars: dict, today: date, get=http_get_json,
-                   tickers_url: str | None = None, frames_url: str | None = None,
-                   pause: float = 0.2) -> dict[str, float] | None:
-    """
-    SEC'e bildirilen dolaşımdaki hisse sayısı × son kapanış = yaklaşık piyasa değeri.
-    Hisse sayısı şirketlerin raporlarının kapağından gelir (dei:EntityCommonStockSharesOutstanding).
-    """
-    headers = {"User-Agent": sec_user_agent(), "Accept": "application/json"}
-    try:
-        tickers = get(tickers_url or SEC_TICKERS_URL, headers)
-    except Exception as err:
-        print(f"  UYARI: SEC hisse listesi alınamadı: {err}", flush=True)
-        return None
-    cik_of = {}
-    for row in (tickers.values() if isinstance(tickers, dict) else tickers):
-        try:
-            sym = str(row["ticker"]).strip().upper().replace("-", ".")  # BRK-B -> BRK.B
-            cik_of[sym] = int(row["cik_str"])
-        except (KeyError, TypeError, ValueError):
-            continue
-    shares: dict[int, tuple[str, float]] = {}
-    for period in recent_quarters(today):
-        try:
-            frame = get((frames_url or SEC_FRAMES_URL).format(period=period), headers)
-        except Exception as err:
-            print(f"  SEC {period}: alınamadı ({err})", flush=True)
-            continue
-        for r in frame.get("data") or []:
-            try:
-                cik, end, val = int(r["cik"]), str(r["end"]), float(r["val"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if val > 0 and (cik not in shares or end > shares[cik][0]):
-                shares[cik] = (end, val)
-        time.sleep(pause)  # SEC: saniyede 10 istekten az
-    if not shares:
-        print("  UYARI: SEC'ten hisse sayısı alınamadı", flush=True)
-        return None
-    caps = {}
-    for t, bar in last_bars.items():
-        cik = cik_of.get(t)
-        if cik in shares:
-            caps[t] = shares[cik][1] * bar["c"]
-    return caps or None
-
-
-def get_market_caps(last_bars: dict, today: date):
-    """Önce SEC, olmazsa Nasdaq. Dönüş: (piyasa değerleri, kaynak) ya da (None, None)."""
-    caps = fetch_sec_caps(last_bars, today)
-    if caps:
-        return caps, "SEC"
-    caps = fetch_nasdaq_caps(timeout=25, attempts=1)
-    if caps:
-        return caps, "Nasdaq"
-    return None, None
-
-
-def fetch_nasdaq_caps(url: str | None = None, timeout: int = 60,
-                      attempts: int = 2) -> dict[str, float] | None:
-    """
-    Nasdaq hisse tarayıcısından {hisse: piyasa değeri $} döndürür.
-    Alınamazsa None döner; tarama durmaz, sadece piyasa değeri boş kalır.
-    """
-    req = urllib.request.Request(url or NASDAQ_URL, headers={
-        "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                       "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"),
-        "Accept": "application/json, text/plain, */*",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Origin": "https://www.nasdaq.com",
-        "Referer": "https://www.nasdaq.com/",
+def fetch_overview(ticker: str, api_key: str) -> dict:
+    """Hissenin türü ve dolaşımdaki hisse sayısı. Bulunamazsa {'type': None, 's': 0}."""
+    url = API_BASE + OVERVIEW_PATH.format(ticker=urllib.parse.quote(ticker, safe=""))
+    req = urllib.request.Request(url, headers={
+        "Authorization": f"Bearer {api_key}",
+        "User-Agent": "gap-tarayici/1.0",
     })
-    for attempt in range(attempts):
+    for attempt in range(2):
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                payload = json.load(resp)
-            data = payload.get("data") or {}
-            rows = data.get("rows") or (data.get("table") or {}).get("rows") or []
-            caps = {}
-            for r in rows:
-                sym = str(r.get("symbol") or "").strip().upper()
-                if not sym or "^" in sym:      # tercihli hisseler
-                    continue
-                cap = parse_money(r.get("marketCap"))
-                if cap:
-                    caps[sym.replace("/", ".")] = cap   # BRK/B -> BRK.B (Massive yazımı)
-            if caps:
-                return caps
-            print("  UYARI: Nasdaq yanıtında piyasa değeri yok", flush=True)
-            return None
-        except Exception as err:  # ağ, JSON, beklenmeyen biçim
-            if attempt + 1 < attempts:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                r = json.load(resp).get("results")
+            if not isinstance(r, dict):
+                r = {}
+            shares = (r.get("share_class_shares_outstanding")
+                      or r.get("weighted_shares_outstanding") or 0)
+            return {"type": r.get("type"), "s": float(shares)}
+        except urllib.error.HTTPError as err:
+            if err.code == 429 and attempt == 0:
+                time.sleep(65)
+                continue
+            if err.code == 404:
+                return {"type": None, "s": 0.0}
+            raise ApiError(f"{ticker} bilgisi alınamadı (HTTP {err.code})")
+        except urllib.error.URLError as err:
+            if attempt == 0:
                 time.sleep(10)
                 continue
-            print(f"  UYARI: Nasdaq'tan piyasa değeri alınamadı: {err}", flush=True)
-            return None
-    return None
+            raise ApiError(f"{ticker} için bağlantı hatası: {err.reason}")
+    raise ApiError(f"{ticker} bilgisi alınamadı.")
+
+
+def load_shares(path: str = SHARES_FILE) -> dict:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh).get("t", {})
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as err:
+        print(f"  UYARI: {path} okunamadı ({err}), boş başlanıyor", flush=True)
+        return {}
+
+
+def save_shares(cache: dict, path: str = SHARES_FILE) -> None:
+    """Her hisse ayrı satırda: git'te değişiklikler okunaklı kalır."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    lines = [f"{json.dumps(t)}:{json.dumps(cache[t], separators=(',', ':'))}"
+             for t in sorted(cache)]
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write('{"t":{\n' + ",\n".join(lines) + "\n}}\n")
+    os.replace(tmp, path)
+
+
+def is_fresh(entry: dict, today: date) -> bool:
+    try:
+        return date.fromisoformat(entry["d"]) >= today - timedelta(days=SHARES_MAX_AGE_DAYS)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def plan_lookups(cache: dict, today: date, groups) -> list[str]:
+    """
+    groups: öncelik sırasıyla hisse listeleri. Önce hiç sorgulanmamışlar
+    (grup sırasıyla), sonra bilgisi eskimiş olanlar.
+    """
+    seen, missing, stale = set(), [], []
+    for group in groups:
+        for t in group:
+            if t in seen:
+                continue
+            seen.add(t)
+            entry = cache.get(t)
+            if entry is None:
+                missing.append(t)
+            elif not is_fresh(entry, today):
+                stale.append(t)
+    return missing + stale
+
+
+def run_lookups(order: list[str], cache: dict, api_key: str, today: date,
+                minutes: float, fetch=fetch_overview, sleep=time.sleep,
+                clock=time.monotonic) -> int:
+    """Süre dolana kadar sırayla sorgular, sonucu önbelleğe yazar. Sorgu sayısını döndürür."""
+    wait = 60.0 / max(REQUESTS_PER_MIN, 1) + 0.5
+    deadline = clock() + minutes * 60
+    done = 0
+    for t in order:
+        if clock() + wait > deadline:
+            break
+        sleep(wait)
+        try:
+            info = fetch(t, api_key)
+        except ApiError as err:
+            print(f"  UYARI: {err}; bu taramadaki sorgular durduruldu", flush=True)
+            break
+        cache[t] = {"s": info["s"], "type": info["type"], "d": today.isoformat()}
+        done += 1
+        if done % 50 == 0:
+            print(f"  {done} hisse sorgulandı...", flush=True)
+    return done
+
+
+def market_caps(cache: dict, last_bars: dict) -> dict[str, float]:
+    """Hisse sayısı × son kapanış; ETF, varant vb. ve hisse sayısı bilinmeyenler hariç."""
+    caps = {}
+    for t, bar in last_bars.items():
+        entry = cache.get(t)
+        if entry and entry.get("type") in STOCK_TYPES and entry.get("s"):
+            caps[t] = entry["s"] * bar["c"]
+    return caps
+
+
+def lookup_groups(gaps: list[dict], para: list[dict]) -> list[list[str]]:
+    """Sorgu önceliği: sayfaların varsayılan filtrelerinden geçen adaylar önce."""
+    def ok(r, min_av):
+        return r.get("adr") is not None and r["adr"] > 3.5 and (r.get("av") or 0) >= min_av and r["c"] >= 1
+    para_sorted = sorted(para, key=lambda r: abs(r["chg"]), reverse=True)
+    return [
+        [r["t"] for r in para_sorted if ok(r, 200_000)],
+        [r["t"] for r in gaps if ok(r, 500_000)],
+        [r["t"] for r in para_sorted],
+        [r["t"] for r in gaps if ok(r, 200_000)],
+        [r["t"] for r in gaps],
+    ]
 
 
 # ---------------------------------------------------------------- hesap
@@ -361,7 +355,7 @@ def ticker_stats(days, ticker: str):
     return round(adr, 2), int(avg_vol)
 
 
-def find_gaps(days, market_caps: dict | None = None,
+def find_gaps(days, market_caps: dict | None = None, known: set | None = None,
               min_price: float = MIN_PRICE, min_volume: float = MIN_VOLUME,
               min_avg_volume: float = MIN_AVG_VOLUME) -> list[dict]:
     """
@@ -416,6 +410,7 @@ def find_gaps(days, market_caps: dict | None = None,
                 "av": avg_vol,                   # 20 günlük ortalama hacim
                 "adr": adr,                      # 20 günlük ADR, %
                 "mc": int(cap) if cap else None, # piyasa değeri, $
+                "mq": int(known is not None and ticker not in known),  # 1 = henüz sorgulanmadı
                 "fill": round(ratio * 100, 1),
                 "st": status_of(ratio),
                 "last": round(last["c"], 4),     # en son kapanış
@@ -426,9 +421,10 @@ def find_gaps(days, market_caps: dict | None = None,
 
 
 def build_output(days, market_caps: dict | None = None, mcap_source: str | None = None,
-                 generated_at: datetime | None = None, sample: bool = False) -> dict:
+                 generated_at: datetime | None = None, sample: bool = False,
+                 known: set | None = None) -> dict:
     generated_at = generated_at or datetime.now(timezone.utc)
-    gaps = find_gaps(days, market_caps)
+    gaps = find_gaps(days, market_caps, known)
     window = days[-(WINDOW_DAYS + 1):]
     return {
         "generated_at": generated_at.astimezone(timezone.utc)
@@ -445,6 +441,7 @@ def build_output(days, market_caps: dict | None = None, mcap_source: str | None 
         "adr_days": ADR_DAYS,
         "mcap_source": (mcap_source or "?") if market_caps else None,
         "mcap_count": len(market_caps or {}),
+        "mcap_pending": len({g["t"] for g in gaps if g["mq"]}),
         "count_up": sum(1 for g in gaps if g["dir"] == "up"),
         "count_down": sum(1 for g in gaps if g["dir"] == "down"),
         "gaps": gaps,
@@ -452,7 +449,7 @@ def build_output(days, market_caps: dict | None = None, mcap_source: str | None 
 
 
 # ---------------------------------------------------------------- parabolik hareket
-def parabolic_row(days, ticker: str, cap: float | None):
+def parabolic_row(days, ticker: str, cap: float | None, pending: bool = False):
     """Bir hissenin son 5 günlük parabolik hareket satırı; aday değilse None."""
     seq = [d[1].get(ticker) for d in days[-PARA_NEED:]]
     if len(seq) < PARA_NEED or any(b is None for b in seq):
@@ -512,14 +509,17 @@ def parabolic_row(days, ticker: str, cap: float | None):
         "av": avg_vol,
         "v": int(last["v"]),
         "mc": int(cap) if cap else None,
+        "mq": int(pending),               # 1 = piyasa değeri henüz sorgulanmadı
         "sp": [round(x, 4) for x in closes[-10:]],  # son 10 kapanış (küçük grafik)
     }
 
 
-def find_parabolic(days, market_caps: dict | None = None) -> list[dict]:
+def find_parabolic(days, market_caps: dict | None = None,
+                   known: set | None = None) -> list[dict]:
     caps = market_caps or {}
     rows = [r for t in days[-1][1]
-            if (r := parabolic_row(days, t, caps.get(t))) is not None]
+            if (r := parabolic_row(days, t, caps.get(t),
+                                   known is not None and t not in known)) is not None]
     rows.sort(key=lambda r: (r["score"], abs(r["chg"])), reverse=True)
     return rows
 
@@ -527,9 +527,9 @@ def find_parabolic(days, market_caps: dict | None = None) -> list[dict]:
 def build_parabolic_output(days, market_caps: dict | None = None,
                            mcap_source: str | None = None,
                            generated_at: datetime | None = None,
-                           sample: bool = False) -> dict:
+                           sample: bool = False, known: set | None = None) -> dict:
     generated_at = generated_at or datetime.now(timezone.utc)
-    rows = find_parabolic(days, market_caps)
+    rows = find_parabolic(days, market_caps, known)
     return {
         "generated_at": generated_at.astimezone(timezone.utc)
                                     .isoformat(timespec="seconds")
@@ -544,6 +544,7 @@ def build_parabolic_output(days, market_caps: dict | None = None,
         "min_avg_volume": PARA_MIN_AVG_VOLUME,
         "ext_adr": PARA_EXT_ADR,
         "mcap_source": (mcap_source or "?") if market_caps else None,
+        "mcap_pending": sum(1 for r in rows if r["mq"]),
         "count_short": sum(1 for r in rows if r["side"] == "short"),
         "count_long": sum(1 for r in rows if r["side"] == "long"),
         "rows": rows,
@@ -576,20 +577,30 @@ def main() -> int:
     except ApiError as err:
         print(f"HATA: {err}", file=sys.stderr)
         return 1
-    print("Piyasa değerleri alınıyor...", flush=True)
-    caps, source = get_market_caps(days[-1][1], today_ny)
-    if caps:
-        print(f"  {len(caps)} hissenin piyasa değeri hesaplandı (kaynak: {source})", flush=True)
-    result = build_output(days, caps, source)
+    cache = load_shares()
+    order = plan_lookups(cache, today_ny, lookup_groups(find_gaps(days), find_parabolic(days)))
+    env_minutes = os.environ.get("LOOKUP_MINUTES", "").strip()
+    if env_minutes:
+        minutes = float(env_minutes)
+    else:
+        minutes = BOOTSTRAP_MINUTES if len(cache) < BOOTSTRAP_BELOW else LOOKUP_MINUTES
+    print(f"Piyasa değeri: önbellekte {len(cache)} hisse, {len(order)} hisse sorgu bekliyor, "
+          f"en fazla {minutes:g} dakika ayrıldı", flush=True)
+    done = run_lookups(order, cache, api_key, today_ny, minutes)
+    save_shares(cache)
+    print(f"  {done} hisse sorgulandı, {max(len(order) - done, 0)} hisse sonraki taramalara kaldı", flush=True)
+    caps = market_caps(cache, days[-1][1])
+    known = set(cache)
+    result = build_output(days, caps, "Massive", known=known)
     write_outputs(result)
-    para = build_parabolic_output(days, caps, source)
+    para = build_parabolic_output(days, caps, "Massive", known=known)
     write_outputs(para, json_name="parabolic.json", js_name="parabolic.js", var="PARA_DATA")
     print(f"Parabolik: {para['count_short']} short adayı, {para['count_long']} long adayı")
     with_cap = sum(1 for g in result["gaps"] if g["mc"])
     print(f"Bitti: {result['count_up']} yukarı, {result['count_down']} aşağı full gap "
           f"({result['days'][0]} – {result['days'][-1]}, "
           f"{result['tickers_scanned']} hisse tarandı, "
-          f"{with_cap} gap'te piyasa değeri var)")
+          f"{with_cap} gap'te piyasa değeri var, {result['mcap_pending']} hisse sorgu bekliyor)")
     return 0
 
 

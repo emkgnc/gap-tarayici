@@ -180,7 +180,7 @@ tbody tr:hover{background:var(--soft)}
       <dt>Eşikler</dt>
       <dd>Hareketin yeterince "aşırı" sayılması için gereken 5 günlük değişim, şirket büyüklüğüne göre kademeli. Short eşikleri Qullamaggie ve Marios Stamatoudis'in büyüklüğe göre verdiği değerlere dayanıyor; long eşikleri başlangıç önerisi.</dd>
       <dt>Piyasa değeri</dt>
-      <dd>SEC'e bildirilen dolaşımdaki hisse sayısı × son kapanış (yaklaşık). Değeri bilinmeyen hisseler eşiklerde "küçük" sayılır; piyasa değeri filtresi açıkken listede görünmez.</dd>
+      <dd>Massive'dan alınan dolaşımdaki hisse sayısı × son kapanış. Hisse sayıları her taramada sırayla sorgulanır (dakikada 5 hisse); henüz sorgulanmamış hisseler "…" görünür ve piyasa değeri filtresinden muaf tutulur. Değeri bilinmeyen hisseler eşiklerde "küçük" sayılır.</dd>
     </dl>
     <p class="fine" id="fine">Gün sonu verisiyle her gün 09:00 ve 17:30'da (Türkiye saati) güncellenir; gün içindeki tetik anını göstermez, izleme listesi içindir. Taramaya baştan alınmayanlar: fiyatı 1 $ altı, 20 günlük ortalama hacmi 100 bin altı, son 11 günde eksik verisi olan ve 5 günde %25'ten az yükselen ya da %15'ten az düşen hisseler. Yatırım tavsiyesi değildir.</p>
   </section>
@@ -201,6 +201,7 @@ const asDate = s => { const [y,m,d] = s.split('-').map(Number); return new Date(
 const pct = x => fPct.format(x / 100);
 const num = v => parseFloat(String(v).replace(',', '.')) || 0;
 const fCap = x => x ? '$' + fVol.format(x) : '—';
+const capCell = x => x.mq ? '<span title="Henüz sorgulanmadı">…</span>' : fCap(x.mc);
 const PAGE = 100;
 
 const DEF = {side:'short', thr:{short:[50, 100, 200], long:[20, 30, 40]}, minscore:0, mincap:30000000, minadr:3.5, avgvol:200000, minpx:1, q:''};
@@ -241,8 +242,11 @@ function start(data) {
   hasCap = !!data.mcap_source && rowsAll.some(r => r.mc);
   $('meta').innerHTML = `Son güncelleme ${esc(fStamp.format(new Date(data.generated_at)))} (TR) · 5 günlük değişim: ${esc(fDm.format(asDate(data.base_day)))} kapanışı → ${esc(fDm.format(asDate(data.last_day)))} kapanışı`
     + (data.sample ? '<span class="pill">Örnek veri, gerçek değil</span>' : '');
-  $('warn').textContent = hasCap ? '' : 'Piyasa değeri bu taramada alınamadı; piyasa değeri filtresi uygulanmıyor ve bütün hisseler "küçük" eşiğiyle değerlendiriliyor.';
-  $('warn').hidden = hasCap;
+  const pend = data.mcap_pending || 0;
+  $('warn').textContent = !hasCap
+    ? 'Piyasa değeri bu taramada alınamadı; piyasa değeri filtresi uygulanmıyor ve bütün hisseler "küçük" eşiğiyle değerlendiriliyor.'
+    : pend ? `${fInt.format(pend)} hissenin piyasa değeri henüz sorgulanmadı; her taramada tamamlanıyor. Bunlar "…" ile görünür, piyasa değeri filtresinden muaf tutulur ve eşiklerde "küçük" sayılır.` : '';
+  $('warn').hidden = hasCap && !pend;
   syncControls();
   render();
 }
@@ -265,7 +269,7 @@ function filtered() {
     x.side === F.side &&
     Math.abs(x.chg) >= t[tier(hasCap ? x.mc || 0 : 0)] &&
     x.score >= (+F.minscore || 0) &&
-    (!hasCap || !mincap || (x.mc != null && x.mc >= mincap)) &&
+    (!hasCap || !mincap || x.mq || (x.mc != null && x.mc >= mincap)) &&
     (!minadr || x.adr > minadr) &&
     (!avgvol || x.av >= avgvol) &&
     x.c >= num(F.minpx) &&
@@ -291,7 +295,7 @@ function header(r) {
     ? '<div class="cards">' + top.map(x => `<a class="card" href="${link(x.t)}" target="_blank" rel="noopener">
         <b>${esc(x.t)}</b><span class="ch">${pct(x.chg)}</span>
         ${spark(x.sp, '', 100, 40, true)}
-        <small>Kriter ${x.score}/5 · ${fCap(x.mc)} · ADR ${fDec.format(x.adr)}</small></a>`).join('') + '</div>'
+        <small>Kriter ${x.score}/5 · ${capCell(x)} · ADR ${fDec.format(x.adr)}</small></a>`).join('') + '</div>'
     : `<p class="empty-band">Eşikleri aşağıdaki filtrelerden düşürerek daha az aşırı hareketleri de görebilirsin.</p>`;
   const strong = r.filter(x => x.score >= 4).length;
   const best = r.reduce((a, x) => !a || Math.abs(x.chg) > Math.abs(a.chg) ? x : a, null);
@@ -317,7 +321,7 @@ function row(x) {
     <td class="r num">${pct(x.fx)}</td>
     <td class="r num">${pct(x.d10)}<span class="sub">${fDec.format(x.ext)} ADR</span></td>
     <td><span class="ks"><b>${x.score}/5</b>${pills}</span></td>
-    <td class="r num">${fCap(x.mc)}</td>
+    <td class="r num">${capCell(x)}</td>
     <td class="r num">${pct(x.adr).replace('+', '')}</td>
     <td class="r num">${fVol.format(x.v)}<span class="sub">ort. ${fVol.format(x.av)}</span></td>
   </tr>`;
