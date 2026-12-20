@@ -14,7 +14,7 @@ on:
   push:                      # sayfa ya da script değişince siteyi yenile
     branches: [main]
     paths:
-      - "docs/index.html"
+      - "docs/*.html"
       - "scan_gaps.py"
       - ".github/workflows/gap-tarama.yml"
 
@@ -37,6 +37,15 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      # Günlük fiyatlar (son ~3 ay) GitHub'ın önbelleğinde saklanır; her taramada
+      # sadece eksik günler Massive'dan çekilir. Önbellek yoksa hepsi baştan çekilir (~15 dk).
+      - name: Fiyat geçmişini geri yükle
+        uses: actions/cache/restore@v5
+        with:
+          path: .cache/bars
+          key: fiyatlar-${{ github.run_id }}
+          restore-keys: fiyatlar-
+
       - name: Testler
         run: python3 -m unittest -v test_scan_gaps.py
 
@@ -45,6 +54,13 @@ jobs:
           MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
           LOOKUP_MINUTES: ${{ inputs.sorgu_dakika }}
         run: python3 scan_gaps.py
+
+      - name: Fiyat geçmişini sakla
+        if: always() && hashFiles('.cache/bars/*.json.gz') != ''
+        uses: actions/cache/save@v5
+        with:
+          path: .cache/bars
+          key: fiyatlar-${{ github.run_id }}-${{ github.run_attempt }}
 
       # Sonucu repoya da kaydediyoruz: geçmiş kalır ve GitHub,
       # 60 gün hareketsiz kalan repolarda zamanlanmış çalışmayı durdurmaz.

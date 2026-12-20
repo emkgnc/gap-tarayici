@@ -7,6 +7,18 @@ Full gap tanımı
   Aşağı : gap günündeki en yüksek fiyat < bir önceki günün en düşük fiyatı
 Yani gap günü boyunca fiyat, bir önceki günün aralığına hiç girmemiştir.
 
+Breakout taraması (docs/breakout.js) — Qullamaggie tarzı
+  Son 3 ayda (63 işlem günü) dipten zirveye en az %15 yükselmiş, 50 günlük
+  ortalamanın üstünde ve zirvesinden en fazla %35 geri çekilmiş hisseler.
+  Kontrol listesi: 10/20 günlük ortalamada "sörf", yükselen dipler, daralan
+  aralık (son 10 gün / ADR ≤ 3), hacim kuruması (son 5 gün / 20 gün < 0,8),
+  yükselen 10 ve 20 günlük ortalamalar.
+
+Fiyat geçmişi
+  Günlük fiyatlar .cache/bars/ içinde gün gün saklanır (GitHub Actions önbelleği);
+  her taramada sadece eksik günler çekilir. Bölünen hisselerin eski fiyatları
+  Massive'ın bölünme listesiyle bulunup hisse bazında yeniden çekilir.
+
 Dolma (fill)
   Gap'ten sonraki günlerde fiyat boşluğa ne kadar girdi?
   %0    -> açık
@@ -51,6 +63,7 @@ Sadece Python'un kendi kütüphaneleri kullanılır; pip install gerekmez.
 
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import sys
@@ -65,6 +78,8 @@ from zoneinfo import ZoneInfo
 API_BASE = os.environ.get("MASSIVE_API_BASE", "https://api.massive.com")
 GROUPED_PATH = "/v2/aggs/grouped/locale/us/market/stocks/{day}"
 OVERVIEW_PATH = "/v3/reference/tickers/{ticker}"
+SPLITS_PATH = "/v3/reference/splits"
+RANGE_PATH = "/v2/aggs/ticker/{ticker}/range/1/day/{start}/{end}"
 
 WINDOW_DAYS = 5          # gap'lere kaç işlem günü geriye bakılır ("1 hafta")
 ADR_DAYS = 20            # ADR ve ortalama hacim kaç günden hesaplanır
@@ -73,8 +88,14 @@ MIN_PRICE = 1.0          # gap günü kapanışı bunun altındaysa listeye alma
 MIN_VOLUME = 50_000      # gap günü hacmi bunun altındaysa listeye alma (adet)
 MIN_AVG_VOLUME = 100_000 # 20 günlük ortalama hacim bunun altındaysa alma (adet)
 REQUESTS_PER_MIN = int(os.environ.get("MASSIVE_REQUESTS_PER_MIN", "5"))
-MAX_LOOKBACK_DAYS = 45   # tatiller için en fazla bu kadar takvim günü geri git
-TOTAL_DAYS = max(WINDOW_DAYS + 1, ADR_DAYS)
+MAX_LOOKBACK_DAYS = 110  # tatiller için en fazla bu kadar takvim günü geri git
+
+BO_LOOKBACK = 63         # breakout: 3 aylık pencere (işlem günü)
+BO_MIN_LEG = 15.0        # 3 ayda dipten zirveye en az bu kadar (%) yükselmiş olmalı
+BO_MAX_PULLBACK = 35.0   # zirveden en fazla bu kadar (%) geri çekilmiş olmalı
+BO_MIN_BARS = 55         # 3 aylık pencerede en az bu kadar günlük veri
+BO_MIN_AVG_VOLUME = 100_000
+TOTAL_DAYS = max(WINDOW_DAYS + 1, ADR_DAYS, BO_LOOKBACK + 2)
 
 PARA_LOOKBACK = 5        # parabolik hareket: kaç işlem günlük değişim
 PARA_MIN_UP = 25.0       # bu kadar (%) yükselen short adayı olarak listeye girer
@@ -85,6 +106,8 @@ PARA_NEED = 11           # son 11 günün eksiksiz verisi gerekir (10 günlük o
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(HERE, "docs")
+BARS_DIR = os.environ.get("BARS_DIR", os.path.join(HERE, ".cache", "bars"))
+BARS_KEEP_DAYS = 160     # bundan eski (takvim günü) fiyat dosyaları silinir
 NEW_YORK = ZoneInfo("America/New_York")
 
 
@@ -146,40 +169,207 @@ def index_bars(rows: list[dict]) -> dict[str, dict]:
     return bars
 
 
+def day_path(cache_dir: str, d: date) -> str:
+    return os.path.join(cache_dir, f"{d.isoformat()}.json.gz")
+
+
+def read_cached_day(cache_dir: str, d: date):
+    """Önbellekteki gün: (bars, çekildiği tarih). Yoksa None. Tatilse bars = {}."""
+    try:
+        with gzip.open(day_path(cache_dir, d), "rt", encoding="utf-8") as fh:
+            data = json.load(fh)
+        fetched = date.fromisoformat(data["f"])
+        bars = {t: {"o": v[0], "h": v[1], "l": v[2], "c": v[3], "v": v[4]}
+                for t, v in data["b"].items()}
+        return bars, fetched
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError, EOFError) as err:
+        print(f"  UYARI: {d} önbellek dosyası bozuk ({err}), yeniden çekilecek", flush=True)
+        return None
+
+
+def write_cached_day(cache_dir: str, d: date, bars: dict, fetched: date) -> None:
+    os.makedirs(cache_dir, exist_ok=True)
+    data = {"f": fetched.isoformat(),
+            "b": {t: [round(b["o"], 4), round(b["h"], 4), round(b["l"], 4),
+                      round(b["c"], 4), int(b["v"])] for t, b in bars.items()}}
+    path = day_path(cache_dir, d)
+    with gzip.open(path + ".tmp", "wt", encoding="utf-8") as fh:
+        json.dump(data, fh, separators=(",", ":"))
+    os.replace(path + ".tmp", path)
+
+
+def prune_cache(cache_dir: str, today: date, keep_days: int = BARS_KEEP_DAYS) -> None:
+    if not os.path.isdir(cache_dir):
+        return
+    for name in os.listdir(cache_dir):
+        if name.endswith(".json.gz"):
+            try:
+                if (today - date.fromisoformat(name[:10])).days > keep_days:
+                    os.remove(os.path.join(cache_dir, name))
+            except ValueError:
+                continue
+
+
 def collect_days(api_key: str, today_ny: date, fetch=fetch_grouped,
-                 sleep=time.sleep, need: int = TOTAL_DAYS):
+                 sleep=time.sleep, need: int = TOTAL_DAYS,
+                 cache_dir: str | None = None, fetched_on: dict | None = None):
     """
     Dünden (New York tarihi) geriye doğru giderek `need` işlem günü toplar.
+    cache_dir verilirse önce önbelleğe bakar, sadece eksik günleri çeker.
+    fetched_on sözlüğüne her günün hangi tarihte çekildiği yazılır.
     Dönüş: [(tarih, {hisse: bar}), ...] eskiden yeniye.
     """
     wait = 60.0 / max(REQUESTS_PER_MIN, 1) + 0.5
     days: list[tuple[date, dict]] = []
     d = today_ny - timedelta(days=1)
-    calls = 0
+    calls = cached = 0
     while len(days) < need and (today_ny - d).days <= MAX_LOOKBACK_DAYS:
         if d.weekday() < 5:  # hafta sonuna istek atma
-            if calls:
-                sleep(wait)
-            calls += 1
-            try:
-                rows = fetch(d, api_key)
-            except NotAvailableYet as err:
-                if not days:  # en yeni gün henüz açılmamış olabilir: atla
-                    print(f"  {d}: henüz yok (403), bir önceki güne geçiliyor", flush=True)
-                    d -= timedelta(days=1)
-                    continue
-                raise ApiError(f"{d} verisine planın izin vermiyor (403): {err}")
-            bars = index_bars(rows)
+            hit = read_cached_day(cache_dir, d) if cache_dir else None
+            if hit is not None:
+                bars, fetched = hit
+                cached += 1
+            else:
+                if calls:
+                    sleep(wait)
+                calls += 1
+                try:
+                    rows = fetch(d, api_key)
+                except NotAvailableYet as err:
+                    if not days:  # en yeni gün henüz açılmamış olabilir: atla
+                        print(f"  {d}: henüz yok (403), bir önceki güne geçiliyor", flush=True)
+                        d -= timedelta(days=1)
+                        continue
+                    raise ApiError(f"{d} verisine planın izin vermiyor (403): {err}")
+                bars, fetched = index_bars(rows), today_ny
+                # tatil işaretini sadece birkaç gün geçmişse sakla (veri gecikmesine karşı)
+                if cache_dir and (bars or (today_ny - d).days > 4):
+                    write_cached_day(cache_dir, d, bars, fetched)
+                print(f"  {d}: " + (f"{len(bars)} hisse" if bars else "işlem yok (tatil)"), flush=True)
             if bars:
                 days.append((d, bars))
-                print(f"  {d}: {len(bars)} hisse", flush=True)
-            else:
-                print(f"  {d}: işlem yok (tatil)", flush=True)
+                if fetched_on is not None:
+                    fetched_on[d] = fetched
         d -= timedelta(days=1)
+    if cache_dir:
+        print(f"  {cached} gün önbellekten, {calls} gün Massive'dan", flush=True)
     if len(days) < need:
         raise ApiError(f"{need} işlem günü bulunamadı (bulunan: {len(days)}).")
     days.reverse()
     return days
+
+
+# ---------------------------------------------------------------- bölünmeler
+def api_get(path: str, api_key: str, timeout: int = 90) -> dict:
+    """Massive'a GET isteği; 429'da bir kez bekleyip tekrar dener."""
+    req = urllib.request.Request(API_BASE + path, headers={
+        "Authorization": f"Bearer {api_key}",
+        "User-Agent": "gap-tarayici/1.0",
+    })
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.load(resp)
+        except urllib.error.HTTPError as err:
+            if err.code == 429 and attempt == 0:
+                time.sleep(65)
+                continue
+            raise ApiError(f"{path.split('?')[0]} için HTTP {err.code}")
+        except urllib.error.URLError as err:
+            if attempt == 0:
+                time.sleep(10)
+                continue
+            raise ApiError(f"{path.split('?')[0]} için bağlantı hatası: {err.reason}")
+    raise ApiError(f"{path.split('?')[0]} isteği başarısız.")
+
+
+def fetch_splits(api_key: str, since: date, until: date) -> list[dict]:
+    q = (f"?execution_date.gte={since.isoformat()}&execution_date.lte={until.isoformat()}"
+         "&limit=1000&sort=execution_date")
+    return api_get(SPLITS_PATH + q, api_key).get("results") or []
+
+
+def fetch_ticker_range(api_key: str, ticker: str, start: date, end: date) -> dict:
+    """Tek hissenin günlük fiyatları (bölünmeye göre düzeltilmiş): {tarih: bar}"""
+    path = RANGE_PATH.format(ticker=urllib.parse.quote(ticker, safe=""),
+                             start=start.isoformat(), end=end.isoformat())
+    data = api_get(path + "?adjusted=true&sort=asc&limit=5000", api_key)
+    out = {}
+    for r in data.get("results") or []:
+        try:
+            d = datetime.fromtimestamp(r["t"] / 1000, NEW_YORK).date()
+            out[d] = {k: float(r[k]) for k in ("o", "h", "l", "c", "v")}
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def apply_splits(days, fetched_on: dict, api_key: str, today: date, cache_dir: str | None,
+                 sleep=time.sleep, get_splits=fetch_splits, get_range=fetch_ticker_range) -> int:
+    """
+    Önbellekteki eski fiyatlar, sonradan bölünen hisselerde yanlış ölçekte kalır.
+    Bölünme listesini çeker; etkilenen her hisseyi baştan (düzeltilmiş) çekip
+    bellekteki ve önbellekteki fiyatlarını değiştirir. Düzeltilen hisse sayısını döndürür.
+    """
+    if not days:
+        return 0
+    wait = 60.0 / max(REQUESTS_PER_MIN, 1) + 0.5
+    start, end = days[0][0], days[-1][0]
+    done_path = os.path.join(cache_dir, "splits_done.json") if cache_dir else None
+    done = set()
+    if done_path:
+        try:
+            with open(done_path, encoding="utf-8") as fh:
+                done = set(json.load(fh))
+        except (FileNotFoundError, ValueError, OSError):
+            done = set()
+    sleep(wait)
+    try:
+        splits = get_splits(api_key, start, today)
+    except ApiError as err:
+        print(f"  UYARI: bölünme listesi alınamadı ({err}); bu taramada düzeltme yapılmadı", flush=True)
+        return 0
+    by_date = dict(days)
+    rewrite: set[date] = set()
+    fixed = 0
+    seen_ids = set()
+    for sp in splits:
+        t = sp.get("ticker")
+        try:
+            e = date.fromisoformat(sp["execution_date"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        sid = str(sp.get("id") or f"{t}-{e.isoformat()}")
+        seen_ids.add(sid)
+        if not t or sid in done:
+            continue
+        affected = [d for d, bars in days
+                    if d < e and t in bars and fetched_on.get(d, today) <= e]
+        if not affected:
+            done.add(sid)
+            continue
+        sleep(wait)
+        try:
+            rng = get_range(api_key, t, start, end)
+        except ApiError as err:
+            print(f"  UYARI: {t} bölünme düzeltmesi yapılamadı ({err})", flush=True)
+            continue
+        for d, bar in rng.items():
+            if d in by_date and t in by_date[d]:
+                by_date[d][t] = bar
+                rewrite.add(d)
+        done.add(sid)
+        fixed += 1
+        print(f"  {t}: {e} bölünmesi için fiyatlar düzeltildi", flush=True)
+    if cache_dir:
+        for d in sorted(rewrite):
+            write_cached_day(cache_dir, d, by_date[d], fetched_on.get(d, today))
+        os.makedirs(cache_dir, exist_ok=True)
+        with open(done_path, "w", encoding="utf-8") as fh:
+            json.dump(sorted(done & seen_ids), fh)
+    return fixed
 
 
 # ---------------------------------------------------------------- piyasa değeri
@@ -303,15 +493,19 @@ def market_caps(cache: dict, last_bars: dict) -> dict[str, float]:
     return caps
 
 
-def lookup_groups(gaps: list[dict], para: list[dict]) -> list[list[str]]:
+def lookup_groups(gaps: list[dict], para: list[dict],
+                  bo: list[dict] | None = None) -> list[list[str]]:
     """Sorgu önceliği: sayfaların varsayılan filtrelerinden geçen adaylar önce."""
     def ok(r, min_av):
         return r.get("adr") is not None and r["adr"] > 3.5 and (r.get("av") or 0) >= min_av and r["c"] >= 1
     para_sorted = sorted(para, key=lambda r: abs(r["chg"]), reverse=True)
+    bo = bo or []
     return [
         [r["t"] for r in para_sorted if ok(r, 200_000)],
+        [r["t"] for r in bo if ok(r, 200_000) and r["leg"] >= 20 and r["pb"] >= -25],
         [r["t"] for r in gaps if ok(r, 500_000)],
         [r["t"] for r in para_sorted],
+        [r["t"] for r in bo],
         [r["t"] for r in gaps if ok(r, 200_000)],
         [r["t"] for r in gaps],
     ]
@@ -551,6 +745,113 @@ def build_parabolic_output(days, market_caps: dict | None = None,
     }
 
 
+# ---------------------------------------------------------------- breakout (Qullamaggie)
+def sma(xs: list[float], n: int) -> float:
+    return sum(xs[-n:]) / n
+
+
+def breakout_row(days, ticker: str, cap: float | None, pending: bool = False):
+    """3 ayda yükselmiş ve şimdi sıkışan hisse satırı; aday değilse None."""
+    if ticker not in days[-1][1]:
+        return None
+    seq = [d[1][ticker] for d in days[-BO_LOOKBACK:] if ticker in d[1]]
+    if len(seq) < BO_MIN_BARS:
+        return None
+    last = seq[-1]
+    if last["c"] < MIN_PRICE:
+        return None
+    adr, avg_vol = ticker_stats(days, ticker)
+    if not adr or avg_vol < BO_MIN_AVG_VOLUME:
+        return None
+    closes = [b["c"] for b in seq]
+    highs = [b["h"] for b in seq]
+    lows = [b["l"] for b in seq]
+    vols = [b["v"] for b in seq]
+    sma50 = sma(closes, 50)
+    if last["c"] <= sma50:                 # 50 günlük ortalamanın altında alım yok
+        return None
+    i_hi = max(range(len(highs)), key=lambda i: (highs[i], i))   # 3 aylık zirve (en yenisi)
+    hi = highs[i_hi]
+    lo = min(lows[:i_hi + 1])              # zirveden önceki dip
+    leg = pct(hi, lo)
+    if leg < BO_MIN_LEG:
+        return None
+    pullback = pct(last["c"], hi)
+    if pullback < -BO_MAX_PULLBACK:
+        return None
+
+    sma10, sma20 = sma(closes, 10), sma(closes, 20)
+    sma10_prev, sma20_prev = sma(closes[:-5], 10), sma(closes[:-5], 20)
+    d10, d20 = pct(last["c"], sma10), pct(last["c"], sma20)
+    surf = min(abs(d10), abs(d20)) <= adr
+    blocks = [min(lows[-5:]), min(lows[-10:-5]), min(lows[-15:-10])]
+    higher_lows = blocks[0] > blocks[1] > blocks[2]
+    pivot = max(highs[-10:])               # sıkışmanın tepesi = kırılım seviyesi
+    rng10 = (pivot - min(lows[-10:])) / last["c"] * 100
+    tight = rng10 / adr
+    dry = (sum(vols[-5:]) / 5) / avg_vol
+    rising = sma10 > sma10_prev and sma20 > sma20_prev
+    checks = [surf, higher_lows, tight <= 3, dry < 0.8, rising]
+
+    lo_s = min(closes)
+    span = (max(max(closes), pivot) - lo_s) or 1
+    return {
+        "t": ticker,
+        "leg": leg,                         # 3 ayda dipten zirveye, %
+        "pb": pullback,                     # zirveden uzaklık, %
+        "base": len(seq) - 1 - i_hi,        # zirveden bu yana gün (sıkışma süresi)
+        "pivot": round(pivot, 4),           # son 10 günün en yükseği
+        "tp": round(pct(pivot, last["c"]) / adr, 2),   # kırılıma uzaklık, ADR cinsinden
+        "rng": round(rng10, 2),             # son 10 günün aralığı, %
+        "tight": round(tight, 2),           # aralık / ADR
+        "dry": round(dry, 2),               # son 5 gün hacmi / 20 günlük ort.
+        "d10": d10, "d20": d20, "d50": pct(last["c"], sma50),
+        "k": [int(x) for x in checks],
+        "score": sum(checks),
+        "c": round(last["c"], 4),
+        "adr": adr,
+        "av": avg_vol,
+        "v": int(last["v"]),
+        "mc": int(cap) if cap else None,
+        "mq": int(pending),
+        "sp": [round((x - lo_s) / span * 99) for x in closes],   # 3 aylık kapanış (0-99)
+        "pv": round((pivot - lo_s) / span * 99),                  # kırılım seviyesi (0-99)
+    }
+
+
+def find_breakout(days, market_caps: dict | None = None, known: set | None = None) -> list[dict]:
+    caps = market_caps or {}
+    rows = [r for t in days[-1][1]
+            if (r := breakout_row(days, t, caps.get(t),
+                                  known is not None and t not in known)) is not None]
+    rows.sort(key=lambda r: (-r["score"], r["tp"]))
+    return rows
+
+
+def build_breakout_output(days, market_caps: dict | None = None, mcap_source: str | None = None,
+                          generated_at: datetime | None = None, sample: bool = False,
+                          known: set | None = None) -> dict:
+    generated_at = generated_at or datetime.now(timezone.utc)
+    rows = find_breakout(days, market_caps, known)
+    window = days[-BO_LOOKBACK:]
+    return {
+        "generated_at": generated_at.astimezone(timezone.utc)
+                                    .isoformat(timespec="seconds")
+                                    .replace("+00:00", "Z"),
+        "sample": sample,
+        "first_day": window[0][0].isoformat(),
+        "last_day": days[-1][0].isoformat(),
+        "lookback": BO_LOOKBACK,
+        "tickers_scanned": len(days[-1][1]),
+        "min_leg": BO_MIN_LEG,
+        "max_pullback": BO_MAX_PULLBACK,
+        "min_avg_volume": BO_MIN_AVG_VOLUME,
+        "mcap_source": (mcap_source or "?") if market_caps else None,
+        "mcap_pending": sum(1 for r in rows if r["mq"]),
+        "rows": rows,
+    }
+
+
 def write_outputs(result: dict, out_dir: str = OUT_DIR, json_name: str = "gaps.json",
                   js_name: str = "data.js", var: str = "GAP_DATA") -> None:
     os.makedirs(out_dir, exist_ok=True)
@@ -572,13 +873,19 @@ def main() -> int:
         return 2
     today_ny = datetime.now(NEW_YORK).date()
     print(f"Tarama başlıyor (New York tarihi: {today_ny}, {TOTAL_DAYS} işlem günü)", flush=True)
+    fetched_on: dict = {}
     try:
-        days = collect_days(api_key, today_ny)
+        days = collect_days(api_key, today_ny, cache_dir=BARS_DIR, fetched_on=fetched_on)
     except ApiError as err:
         print(f"HATA: {err}", file=sys.stderr)
         return 1
+    fixed = apply_splits(days, fetched_on, api_key, today_ny, BARS_DIR)
+    if fixed:
+        print(f"  {fixed} hissenin fiyatları bölünme nedeniyle düzeltildi", flush=True)
+    prune_cache(BARS_DIR, today_ny)
     cache = load_shares()
-    order = plan_lookups(cache, today_ny, lookup_groups(find_gaps(days), find_parabolic(days)))
+    order = plan_lookups(cache, today_ny, lookup_groups(find_gaps(days), find_parabolic(days),
+                                                        find_breakout(days)))
     env_minutes = os.environ.get("LOOKUP_MINUTES", "").strip()
     if env_minutes:
         minutes = float(env_minutes)
@@ -596,6 +903,9 @@ def main() -> int:
     para = build_parabolic_output(days, caps, "Massive", known=known)
     write_outputs(para, json_name="parabolic.json", js_name="parabolic.js", var="PARA_DATA")
     print(f"Parabolik: {para['count_short']} short adayı, {para['count_long']} long adayı")
+    bo = build_breakout_output(days, caps, "Massive", known=known)
+    write_outputs(bo, json_name="breakout.json", js_name="breakout.js", var="BO_DATA")
+    print(f"Breakout: {len(bo['rows'])} aday (taban filtrelerle)")
     with_cap = sum(1 for g in result["gaps"] if g["mc"])
     print(f"Bitti: {result['count_up']} yukarı, {result['count_down']} aşağı full gap "
           f"({result['days'][0]} – {result['days'][-1]}, "

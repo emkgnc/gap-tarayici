@@ -212,6 +212,160 @@ class ParabolicTests(unittest.TestCase):
                 self.assertTrue(fh.read().startswith("window.PARA_DATA={"))
 
 
+class PriceCacheTests(unittest.TestCase):
+    def table(self):
+        t = {date(2026, 12, d): rows("AAA", 10 + d) for d in (18, 17, 16, 15, 14, 11, 10, 9)}
+        t[date(2026, 12, 8)] = []     # eski tatil
+        return t
+
+    def test_second_run_reads_from_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f1, fo1 = Fetcher(self.table()), {}
+            d1 = sg.collect_days("k", date(2026, 12, 19), fetch=f1, sleep=lambda s: None, need=6,
+                                 cache_dir=tmp, fetched_on=fo1)
+            self.assertEqual(len(f1.calls), 6)
+            self.assertEqual(set(fo1.values()), {date(2026, 12, 19)})
+            # ertesi gün: sadece yeni gün (21 Aralık) çekilmeli
+            t2 = self.table(); t2[date(2026, 12, 21)] = rows("AAA", 40)
+            f2, fo2 = Fetcher(t2), {}
+            d2 = sg.collect_days("k", date(2026, 12, 22), fetch=f2, sleep=lambda s: None, need=6,
+                                 cache_dir=tmp, fetched_on=fo2)
+            self.assertEqual(f2.calls, [date(2026, 12, 21)])
+            self.assertEqual([d for d, _ in d2], [d for d, _ in d1][1:] + [date(2026, 12, 21)])
+            self.assertEqual(d2[0][1], d1[1][1])                       # önbellekten aynı veri
+            self.assertEqual(fo2[date(2026, 12, 21)], date(2026, 12, 22))
+            self.assertEqual(fo2[date(2026, 12, 15)], date(2026, 12, 19))
+
+    def test_holiday_marker_only_for_old_dates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = {date(2026, 12, 18): [], date(2026, 12, 1): []}
+            f = Fetcher(t)
+            try:
+                sg.collect_days("k", date(2026, 12, 19), fetch=f, sleep=lambda s: None, need=1, cache_dir=tmp)
+            except sg.ApiError:
+                pass
+            self.assertIsNone(sg.read_cached_day(tmp, date(2026, 12, 18)))      # 1 gün önce: saklanmaz
+            self.assertEqual(sg.read_cached_day(tmp, date(2026, 12, 1)), ({}, date(2026, 12, 19)))
+
+    def test_corrupt_file_and_prune(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sg.write_cached_day(tmp, date(2026, 6, 1), {"A": FLAT}, date(2026, 6, 2))
+            sg.write_cached_day(tmp, date(2026, 12, 1), {"A": FLAT}, date(2026, 12, 2))
+            self.assertEqual(sg.read_cached_day(tmp, date(2026, 12, 1)), ({"A": FLAT}, date(2026, 12, 2)))
+            with open(sg.day_path(tmp, date(2026, 12, 1)), "wb") as fh:
+                fh.write(b"bozuk")
+            self.assertIsNone(sg.read_cached_day(tmp, date(2026, 12, 1)))
+            sg.prune_cache(tmp, date(2026, 12, 20))
+            self.assertFalse(os.path.exists(sg.day_path(tmp, date(2026, 6, 1))))
+
+
+class SplitTests(unittest.TestCase):
+    def setup_days(self, tmp):
+        dates = [date(2026, 12, d) for d in (14, 15, 16, 17, 18)]
+        days = [(d, {"SPL": bar(100, 101, 99, 100), "OK": bar(5, 5, 5, 5)}) for d in dates]
+        fetched = {d: date(2026, 12, 18) for d in dates}
+        for d, bars in days:
+            sg.write_cached_day(tmp, d, bars, fetched[d])
+        return days, fetched
+
+    def test_split_after_fetch_is_refetched_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            days, fetched = self.setup_days(tmp)
+            splits = [{"id": "s1", "ticker": "SPL", "execution_date": "2026-12-19", "split_from": 1, "split_to": 4},
+                      {"id": "s0", "ticker": "OK", "execution_date": "2026-12-10", "split_from": 1, "split_to": 2}]
+            ranges = []
+            def get_range(key, t, start, end):
+                ranges.append(t)
+                return {d: bar(25, 25.25, 24.75, 25) for d, _ in days}
+            n = sg.apply_splits(days, fetched, "k", date(2026, 12, 20), tmp, sleep=lambda s: None,
+                                get_splits=lambda k, a, b: splits, get_range=get_range)
+            self.assertEqual((n, ranges), (1, ["SPL"]))
+            self.assertEqual(days[0][1]["SPL"]["c"], 25)                        # bellekte düzeldi
+            self.assertEqual(sg.read_cached_day(tmp, days[0][0])[0]["SPL"]["c"], 25)   # dosyada düzeldi
+            self.assertEqual(days[0][1]["OK"]["c"], 5)
+            n = sg.apply_splits(days, fetched, "k", date(2026, 12, 21), tmp, sleep=lambda s: None,
+                                get_splits=lambda k, a, b: splits, get_range=get_range)
+            self.assertEqual((n, ranges), (0, ["SPL"]))                        # ikinci kez çekilmez
+
+    def test_split_before_fetch_needs_nothing_and_errors_are_safe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            days, fetched = self.setup_days(tmp)
+            calls = []
+            n = sg.apply_splits(days, fetched, "k", date(2026, 12, 20), tmp, sleep=lambda s: None,
+                                get_splits=lambda k, a, b: [{"ticker": "SPL", "execution_date": "2026-12-16"}],
+                                get_range=lambda *a: calls.append(a))
+            self.assertEqual((n, calls), (0, []))     # 16'sında bölündü, 18'inde çekildi: zaten düzeltilmiş
+            def boom(*a):
+                raise sg.ApiError("yok")
+            self.assertEqual(sg.apply_splits(days, fetched, "k", date(2026, 12, 20), tmp,
+                                             sleep=lambda s: None, get_splits=boom), 0)
+
+
+def bo_days(path_c, vols=None, rng=0.02):
+    """Kapanışları path_c olan tek hisse ('B'); her gün aralık ±rng."""
+    n = len(path_c)
+    vols = vols or [1_000_000] * n
+    return many_days(n, lambda i: {"B": {"o": path_c[i], "h": path_c[i] * (1 + rng),
+                                         "l": path_c[i] * (1 - rng), "c": path_c[i], "v": vols[i]}})
+
+
+def base_path():
+    """10'da yatay (25 gün) -> 15'e yükseliş (15 gün) -> yükselen diplerle daralan sıkışma (25 gün)."""
+    p = [10.0] * 25 + [10 + 5 * (i + 1) / 15 for i in range(15)]
+    p += [14.0 + 0.04 * i for i in range(25)]
+    return p
+
+
+class BreakoutTests(unittest.TestCase):
+    def test_full_setup(self):
+        path = base_path()
+        vols = [1_000_000] * 60 + [400_000] * 5
+        r = sg.breakout_row(bo_days(path, vols, rng=0.01), "B", 4e8)
+        self.assertIsNotNone(r)
+        self.assertEqual(r["leg"], sg.pct(15.0 * 1.01, 10 * 0.99))
+        self.assertEqual(r["base"], 25)                    # zirve yükselişin sonunda, sonra 25 gün sıkışma
+        self.assertEqual(r["k"], [1, 1, 1, 1, 1])
+        self.assertEqual(r["mc"], 400_000_000)
+        self.assertEqual(len(r["sp"]), 63)
+        self.assertEqual(r["pv"], 99)                      # kırılım seviyesi kapanışların üstünde
+        self.assertLessEqual(max(r["sp"]), 99)
+
+    def test_pullback_and_base_days(self):
+        path = base_path()[:40] + [14.2] * 25          # zirveden sonra 25 gün yatay
+        r = sg.breakout_row(bo_days(path, rng=0.01), "B", None)
+        self.assertEqual(r["base"], 25)
+        self.assertEqual(r["pb"], sg.pct(14.2, 15.0 * 1.01))
+        self.assertEqual(r["pivot"], round(14.2 * 1.01, 4))
+        self.assertEqual(r["tp"], round(sg.pct(14.2 * 1.01, 14.2) / r["adr"], 2))
+        self.assertEqual(r["k"][1], 0)                 # yatayda dipler yükselmiyor
+        self.assertEqual(r["k"][4], 0)                 # 10 günlük ortalama yükselmiyor
+
+    def test_rejections(self):
+        flat = [10.0] * 65
+        self.assertIsNone(sg.breakout_row(bo_days(flat), "B", None))                      # yükseliş yok
+        crash = base_path()[:40] + [11.0] * 25
+        self.assertIsNone(sg.breakout_row(bo_days(crash), "B", None))                     # %25'ten fazla geri çekilme / 50 gün altı
+        thin = bo_days(base_path(), [50_000] * 65)
+        self.assertIsNone(sg.breakout_row(thin, "B", None))                               # hacim az
+        short = bo_days(base_path()[-40:])
+        self.assertIsNone(sg.breakout_row(short, "B", None))                              # 55 günden az veri
+
+    def test_output(self):
+        a = bo_days(base_path(), [1_000_000] * 60 + [400_000] * 5, rng=0.01)
+        b = bo_days(base_path()[:40] + [14.2] * 25, rng=0.01)
+        days = [(d, {"A": x["B"], "C": y["B"]}) for (d, x), (_, y) in zip(a, b)]
+        res = sg.build_breakout_output(days, {"A": 1e9}, "Massive", known={"A"})
+        self.assertEqual([r["t"] for r in res["rows"]], ["A", "C"])
+        self.assertEqual([r["mq"] for r in res["rows"]], [0, 1])
+        self.assertEqual((res["first_day"], res["last_day"]), (days[2][0].isoformat(), days[-1][0].isoformat()))
+        with tempfile.TemporaryDirectory() as tmp:
+            sg.write_outputs(res, tmp, "breakout.json", "breakout.js", "BO_DATA")
+            with open(os.path.join(tmp, "breakout.js"), encoding="utf-8") as fh:
+                self.assertTrue(fh.read().startswith("window.BO_DATA={"))
+        groups = sg.lookup_groups([], [], res["rows"])
+        self.assertEqual(groups[1], [r["t"] for r in res["rows"] if r["adr"] > 3.5 and r["leg"] >= 20 and r["pb"] >= -25])
+
+
 class MarketCapCacheTests(unittest.TestCase):
     TODAY = date(2026, 12, 20)
 
@@ -312,15 +466,16 @@ class CollectDaysTests(unittest.TestCase):
         with self.assertRaises(sg.ApiError):
             sg.collect_days("k", date(2026, 12, 19), fetch=Fetcher(table), sleep=lambda s: None, need=6)
 
-    def test_default_needs_20_trading_days(self):
+    def test_default_needs_total_days(self):
+        self.assertEqual(sg.TOTAL_DAYS, 65)
         table = {}
         d = date(2026, 12, 18)
-        while len(table) < 20:
+        while len(table) < sg.TOTAL_DAYS:
             if d.weekday() < 5:
                 table[d] = rows()
             d = date.fromordinal(d.toordinal() - 1)
         days = sg.collect_days("k", date(2026, 12, 19), fetch=Fetcher(table), sleep=lambda s: None)
-        self.assertEqual(len(days), 20)
+        self.assertEqual(len(days), sg.TOTAL_DAYS)
         self.assertEqual(days[-1][0], date(2026, 12, 18))
 
     def test_not_enough_days(self):
@@ -379,6 +534,13 @@ class HttpTests(unittest.TestCase):
                     body = {"status": "OK", "results": {"ticker": "OLDW", "type": "WARRANT", "weighted_shares_outstanding": 500}}
                 if self.path.startswith("/v3/reference/tickers/NOPE"):
                     code, body = 404, {"status": "NOT_FOUND"}
+                if self.path.startswith("/v3/reference/splits"):
+                    body = {"status": "OK", "results": [{"id": "x1", "ticker": "AAA", "execution_date": "2026-12-15",
+                                                         "split_from": 1, "split_to": 2}]}
+                if self.path.startswith("/v2/aggs/ticker/AAA/range/1/day/2026-11-25/2026-12-18"):
+                    body = {"status": "OK", "results": [
+                        {"t": 1797224400000, "o": 5, "h": 6, "l": 4, "c": 5.5, "v": 1000},   # 2026-12-14 00:00 ET
+                        {"t": 1797310800000, "o": 6, "h": 7, "l": 5, "c": 6.5, "v": 2000}]}
                 if self.path.startswith("/nasdaq-rows"):
                     body = {"data": {"rows": [
                         {"symbol": "AAPL", "marketCap": "3,500,000,000,000.00"},
@@ -428,6 +590,14 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(sg.fetch_overview("NOPE", "k"), {"type": None, "s": 0.0})
         sg.fetch_overview("BRK.B", "k")
         self.assertEqual(self.seen[-1][0], "/v3/reference/tickers/BRK.B")
+
+    def test_splits_and_range(self):
+        sp = sg.fetch_splits("k", date(2026, 11, 25), date(2026, 12, 20))
+        self.assertEqual(sp[0]["ticker"], "AAA")
+        self.assertIn("execution_date.gte=2026-11-25", self.seen[-1][0])
+        rng = sg.fetch_ticker_range("k", "AAA", date(2026, 11, 25), date(2026, 12, 18))
+        self.assertEqual(sorted(rng), [date(2026, 12, 14), date(2026, 12, 15)])
+        self.assertEqual(rng[date(2026, 12, 14)], {"o": 5.0, "h": 6.0, "l": 4.0, "c": 5.5, "v": 1000.0})
 
     def test_errors(self):
         with self.assertRaises(sg.ApiError):

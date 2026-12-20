@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Breakout tarayıcı</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0c1613);--ink:light-dark(#10201c,#e7efeb);--muted:light-dark(#5b6c67,#9db0a9);--line:light-dark(#e2e9e6,#21332e);--soft:light-dark(#f3f7f5,#13211d);--band:light-dark(#00463c,#00352e);--lime:#e6f5c8;--coral:#ff6f59;--up:light-dark(#08744a,#6fdca3);--down:light-dark(#c13b25,#ff8a78);--head:"Inter Tight",Inter,system-ui,sans-serif}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+h1,h2{font-family:var(--head);font-weight:700;line-height:1.05;margin:0}
+.wrap{max-width:1240px;margin:0 auto;padding:0 clamp(16px,4vw,40px)}
+a{color:inherit}
+button,input,select{font:inherit;color:inherit}
+.scroll{overflow-x:auto}
+.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+:focus-visible{outline:3px solid var(--coral);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--muted);font-weight:400;font-size:13px}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent.replace(/[▲▼]/g,'').trim()||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<style>
+.band{background:var(--band);color:#fff;padding:clamp(18px,3vw,28px) 0 0}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:clamp(18px,3vw,28px)}
+.tabs a{text-decoration:none;padding:8px 14px;border-radius:999px;font-size:15px;font-weight:600;color:#cfe3dc;border:1px solid rgba(255,255,255,.22)}
+.tabs a[aria-current=page]{background:var(--lime);color:#00463c;border-color:var(--lime)}
+.tabs a:not([aria-current]):hover{color:#fff;border-color:#fff}
+.band h1{font-size:clamp(30px,4.6vw,50px);max-width:24ch}
+.meta{margin:14px 0 0;color:#cfe3dc;font-size:15px}
+.pill{display:inline-block;background:var(--lime);color:#00463c;border-radius:999px;padding:2px 10px;font-size:13px;font-weight:600;margin-inline-start:6px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:12px;margin-top:clamp(20px,3vw,30px)}
+.card{display:grid;grid-template-columns:1fr auto;gap:2px 10px;text-decoration:none;color:#fff;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.16);border-radius:14px;padding:14px 14px 12px}
+.card:hover{border-color:rgba(255,255,255,.5)}
+.card b{font-family:var(--head);font-size:21px}
+.card .ch{font-family:var(--head);font-weight:700;font-size:24px;text-align:end;font-variant-numeric:tabular-nums}
+.card svg{grid-column:1/-1;width:100%;height:clamp(54px,8vh,74px);margin:6px 0 4px}
+.card small{grid-column:1/-1;color:#cfe3dc;font-size:13px}
+.side-short .card .ch{color:var(--lime)}.side-long .card .ch{color:var(--coral)}
+.empty-band{margin-top:24px;padding:22px;border:1px dashed rgba(255,255,255,.35);border-radius:14px;color:#e8f2ee}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));border-top:1px solid rgba(255,255,255,.25);margin-top:22px}
+.fig{padding:14px 12px 20px 0}
+.fig b{display:block;font-family:var(--head);font-size:clamp(24px,3.2vw,34px);line-height:1.1;font-variant-numeric:tabular-nums}
+.fig span{font-size:14px;color:#cfe3dc}
+.side-short .fig.hl b{color:var(--lime)}.side-long .fig.hl b{color:var(--coral)}
+</style>
+<header class="band side-short" id="band">
+  <div class="wrap">
+    <nav class="tabs" aria-label="Sayfalar"><a href="index.html">Full gap</a><a href="parabolik.html">Parabolik hareket</a><a href="breakout.html" aria-current="page">Breakout</a></nav>
+    <h1 id="title">Veri yükleniyor…</h1>
+    <p class="meta" id="meta"></p>
+    <div id="cards"></div>
+    <div class="figs" id="figs"></div>
+  </div>
+</header>
+
+<style>
+main.wrap{padding-top:32px;padding-bottom:64px}
+.controls{display:flex;flex-wrap:wrap;gap:14px 18px;align-items:end}
+.ctl{display:grid;gap:5px}
+.ctl>span{font-size:13px;color:var(--muted);font-weight:500}
+.seg{display:inline-flex;background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:3px}
+.seg button{border:0;background:none;padding:0 13px;min-height:40px;border-radius:7px;cursor:pointer;font-size:15px;color:var(--muted)}
+.seg button[aria-pressed=true]{background:var(--band);color:#fff;font-weight:600}
+input,select{min-height:44px;border:1px solid var(--line);background:var(--bg);border-radius:10px;padding:0 12px;font-size:16px}
+input[type=number]{width:7em}input[type=search]{width:11em}
+.thr{display:flex;gap:8px;flex-wrap:wrap}
+.thr label{display:grid;gap:3px;font-size:12px;color:var(--muted)}
+.thr input{width:6.5em}
+.reset{min-height:44px;border:1px solid var(--line);background:none;border-radius:10px;padding:0 14px;cursor:pointer}
+.sortctl{display:none}
+@media(max-width:600px){.sortctl{display:grid}}
+.count{margin:22px 0 8px;color:var(--muted);font-size:15px}
+.count b{color:var(--ink)}
+.warn{margin:0 0 10px;padding:10px 14px;border-radius:10px;background:light-dark(#fff1ee,#2a1713);color:var(--ink);font-size:15px}
+</style>
+<main class="wrap">
+  <section class="controls" aria-label="Filtreler">
+    <label class="ctl"><span>3 ayda en az yükseliş (%)</span><input id="minleg" type="number" min="0" step="5" inputmode="decimal"></label>
+    <label class="ctl"><span>Zirveden en fazla geri çekilme (%)</span><input id="maxpb" type="number" min="0" step="5" inputmode="decimal"></label>
+    <label class="ctl"><span>En az kriter</span><select id="minscore">
+      <option value="0">Hepsi</option><option value="2">2 ve üstü</option><option value="3">3 ve üstü</option><option value="4">4 ve üstü</option><option value="5">5 / 5</option>
+    </select></label>
+    <label class="ctl"><span>Kırılıma en fazla</span><select id="maxtp">
+      <option value="0">Hepsi</option><option value="0.5">0,5 ADR</option><option value="1">1 ADR</option><option value="2">2 ADR</option><option value="3">3 ADR</option>
+    </select></label>
+    <label class="ctl"><span>Sıkışma süresi</span><select id="base">
+      <option value="any">Hepsi</option><option value="5">En az 5 gün</option><option value="10">En az 2 hafta</option><option value="10-40">2 hafta – 2 ay</option>
+    </select></label>
+    <label class="ctl"><span>Piyasa değeri en az</span><select id="mincap">
+      <option value="0">Hepsi</option><option value="30000000">30 milyon $</option><option value="50000000">50 milyon $</option><option value="300000000">300 milyon $</option><option value="1000000000">1 milyar $</option>
+    </select></label>
+    <label class="ctl"><span>ADR büyüktür (%)</span><input id="minadr" type="number" min="0" step="0.5" inputmode="decimal"></label>
+    <label class="ctl"><span>Ort. hacim en az (20 gün)</span><select id="avgvol">
+      <option value="0">Hepsi</option><option value="100000">100 bin</option><option value="200000">200 bin</option><option value="500000">500 bin</option><option value="1000000">1 milyon</option>
+    </select></label>
+    <label class="ctl"><span>En az fiyat ($)</span><input id="minpx" type="number" min="0" step="1" inputmode="decimal"></label>
+    <label class="ctl"><span>Hisse ara</span><input id="q" type="search" placeholder="ör. AAPL" autocomplete="off" spellcheck="false"></label>
+    <label class="ctl sortctl"><span>Sırala</span><select id="sort">
+      <option value="">En çok kriter, kırılıma en yakın</option><option value="tp:asc">Kırılıma en yakın</option><option value="leg:desc">En büyük yükseliş</option><option value="pb:asc">Zirveye en yakın</option><option value="base:desc">En uzun sıkışma</option><option value="mc:desc">En büyük piyasa değeri</option><option value="t:asc">Hisse adı (A–Z)</option><option value="custom" hidden>Tablo başlığına göre</option>
+    </select></label>
+    <button class="reset" id="reset" type="button">Varsayılan filtreler</button>
+  </section>
+  <p class="count" id="count"></p>
+  <p class="warn" id="warn" hidden></p>
+
+<style>
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{text-align:start;font-size:13px;color:var(--muted);font-weight:500;border-bottom:2px solid var(--ink);padding:0}
+th button{background:none;border:0;padding:10px 10px 8px 0;cursor:pointer;color:inherit;font-size:13px;text-align:start;min-height:44px}
+th[aria-sort] button{color:var(--ink);font-weight:600}
+td{border-bottom:1px solid var(--line);padding:10px 10px 10px 0;vertical-align:middle}
+td.r,th.r{text-align:end}th.r button{text-align:end}
+tbody tr:hover{background:var(--soft)}
+.tk{font-weight:700;font-family:var(--head);font-size:17px;text-decoration:none}
+.tk:hover{text-decoration:underline}
+.up{color:var(--up)}.down{color:var(--down)}
+.big{font-weight:600}
+.spark{width:96px;height:30px;display:block}
+.sub{display:block;font-size:12px;color:var(--muted)}
+.ks{display:flex;flex-wrap:wrap;gap:4px;align-items:center;max-width:290px}
+.ks b{font-family:var(--head);font-size:15px;margin-inline-end:4px}
+.k{font-size:12px;line-height:1;padding:5px 7px;border-radius:6px;background:var(--soft);color:var(--muted);border:1px solid var(--line);white-space:nowrap}
+.k.on{background:var(--band);color:#fff;border-color:var(--band)}
+.more{display:block;margin:22px auto 0;min-height:44px;padding:0 22px;border-radius:10px;border:1px solid var(--line);background:var(--soft);cursor:pointer;font-weight:600}
+.empty{padding:28px 0;color:var(--muted)}
+@media(max-width:600px){.stack td.r{text-align:start}.stack tr{border-bottom:1px solid var(--line)}.stack td{padding-inline-start:8.5em}}
+</style>
+<style>
+.spark3{width:132px;height:34px;display:block;color:var(--up)}
+.card .pvl{stroke:var(--coral)}
+.pvl{stroke:var(--down);stroke-dasharray:3 3}
+</style>
+  <div class="scroll">
+    <table class="stack" id="tbl">
+      <thead><tr>
+        <th data-k="t"><button>Hisse</button></th>
+        <th><span style="display:block;padding:10px 10px 8px 0">Son 3 ay</span></th>
+        <th data-k="leg" class="r"><button>3 ayda yükseliş</button></th>
+        <th data-k="pb" class="r"><button>Zirveden</button></th>
+        <th data-k="tp" class="r"><button>Kırılıma uzaklık</button></th>
+        <th data-k="base" class="r"><button>Sıkışma</button></th>
+        <th data-k="score"><button>Kriterler</button></th>
+        <th data-k="mc" class="r"><button>Piyasa değeri</button></th>
+        <th data-k="adr" class="r"><button>ADR</button></th>
+        <th data-k="v" class="r"><button>Hacim</button></th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <p class="empty" id="empty" hidden>Bu filtrelere uyan hisse yok. Yükseliş eşiğini ya da kriter sayısını düşürmeyi dene.</p>
+  <button class="more" id="more" type="button" hidden></button>
+
+<style>
+.notes{margin-top:48px;border-top:2px solid var(--ink);padding-top:22px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:8px 48px}
+.notes h2{font-size:22px;grid-column:1/-1;margin-bottom:6px}
+.notes dl{margin:0}
+.notes dt{font-weight:600;margin-top:12px}
+.notes dd{margin:2px 0 0;color:var(--muted);max-width:62ch}
+.fine{grid-column:1/-1;color:var(--muted);font-size:14px;margin-top:18px}
+</style>
+  <section class="notes">
+    <h2>Nasıl okunur</h2>
+    <dl>
+      <dt>Listeye girme şartları</dt>
+      <dd>Son 3 ayda (63 işlem günü) dipten 3 aylık zirveye en az %15 yükselmiş, zirvesinden en fazla %35 geri çekilmiş ve 50 günlük ortalamanın üstünde olan hisseler. Sayfadaki eşikler bunları daraltır.</dd>
+      <dt>Kırılıma uzaklık</dt>
+      <dd>Son kapanışın, son 10 günün en yüksek fiyatına (sıkışmanın tepesi, grafikteki kesikli çizgi) uzaklığı, ADR cinsinden. 0'a yakınsa hisse kırılım seviyesinin dibinde.</dd>
+      <dt>Sıkışma</dt>
+      <dd>3 aylık zirveden bu yana geçen işlem günü. 0 ise hisse hâlâ yeni zirve yapıyor (hafif yükselen).</dd>
+    </dl>
+    <dl>
+      <dt>Kontrol listesi (5 madde)</dt>
+      <dd><b>Sörf:</b> fiyat 10 ya da 20 günlük ortalamadan en fazla 1 ADR uzakta.</dd>
+      <dd><b>Yükselen dipler:</b> son 15 gün 5'er günlük üç parçaya bölündüğünde her parçanın dibi bir öncekinden yüksek.</dd>
+      <dd><b>Dar aralık:</b> son 10 günün en yüksek–en düşük aralığı 3 ADR'dan küçük.</dd>
+      <dd><b>Hacim kuruması:</b> son 5 günün ortalama hacmi 20 günlük ortalamanın %80'inden az.</dd>
+      <dd><b>Yükselen ort.:</b> 10 ve 20 günlük ortalamalar 5 gün öncesine göre yükseliyor.</dd>
+    </dl>
+    <dl>
+      <dt>Neden bu kriterler</dt>
+      <dd>Qullamaggie'nin breakout kurulumu: son 1–3 ayda güçlü bir yükseliş, ardından yükselen dipler ve daralan aralıkla düzenli bir sıkışma, fiyatın 10 ve 20 günlük ortalamalarda "sörf" yapması; 50 günlük ortalamanın altındaki hisselerden kaçınılır. Kendisi genelde %30+ yükseliş ve 5+ ADR arar; eşikler sayfadan değiştirilebilir.</dd>
+      <dt>Piyasa değeri</dt>
+      <dd>Massive'dan alınan dolaşımdaki hisse sayısı × son kapanış. Henüz sorgulanmamış hisseler "…" görünür ve piyasa değeri filtresinden muaf tutulur.</dd>
+    </dl>
+    <p class="fine">Gün sonu verisiyle her gün 09:00 ve 17:30'da (Türkiye saati) güncellenir; kırılımın gün içinde olduğu anı göstermez, izleme listesi içindir. Yatırım tavsiyesi değildir.</p>
+  </section>
+</main>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fPct = new Intl.NumberFormat('tr-TR', {style:'percent', minimumFractionDigits:1, maximumFractionDigits:1, signDisplay:'exceptZero'});
+const fUsd = new Intl.NumberFormat('tr-TR', {style:'currency', currency:'USD', maximumFractionDigits:2, minimumFractionDigits:2});
+const fVol = new Intl.NumberFormat('tr-TR', {notation:'compact', maximumFractionDigits:1});
+const fInt = new Intl.NumberFormat('tr-TR');
+const fDec = new Intl.NumberFormat('tr-TR', {maximumFractionDigits:1});
+const fDm = new Intl.DateTimeFormat('tr-TR', {day:'numeric', month:'short', timeZone:'UTC'});
+const fStamp = new Intl.DateTimeFormat('tr-TR', {day:'numeric', month:'long', hour:'2-digit', minute:'2-digit', timeZone:'Europe/Istanbul'});
+const asDate = s => { const [y,m,d] = s.split('-').map(Number); return new Date(Date.UTC(y, m-1, d)); };
+const pct = x => fPct.format(x / 100);
+const num = v => parseFloat(String(v).replace(',', '.')) || 0;
+const fCap = x => x ? '$' + fVol.format(x) : '—';
+const capCell = x => x.mq ? '<span title="Henüz sorgulanmadı">…</span>' : fCap(x.mc);
+const PAGE = 100;
+
+const DEF = {minleg:20, maxpb:25, minscore:0, maxtp:0, base:'any', mincap:30000000, minadr:3.5, avgvol:200000, minpx:1, q:''};
+const F = {...DEF};
+try { const sv = JSON.parse(localStorage.getItem('boFilters') || '{}'); for (const k in DEF) if (k in sv) F[k] = sv[k]; } catch (e) {}
+const save = () => { try { localStorage.setItem('boFilters', JSON.stringify(F)); } catch (e) {} };
+
+let DATA = null, rowsAll = [], hasCap = false, shown = PAGE;
+let sort = {k:null, asc:false};
+
+function spark(vals, pv, cls, w, h, area) {
+  const y = v => (h - 2 - v / 99 * (h - 4)).toFixed(1);
+  const line = vals.map((v, i) => `${(i / (vals.length - 1) * w).toFixed(1)},${y(v)}`).join(' ');
+  const fill = area ? `<polygon points="0,${h} ${line} ${w},${h}" fill="currentColor" opacity=".14"/>` : '';
+  return `<svg class="${cls}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">${fill}<line class="pvl" x1="0" x2="${w}" y1="${y(pv)}" y2="${y(pv)}" stroke-width="1.5" vector-effect="non-scaling-stroke" stroke-dasharray="4 4"/><polyline points="${line}" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>`;
+}
+
+function load() {
+  const s = document.createElement('script');
+  s.src = 'breakout.js?t=' + Date.now();
+  s.onload = () => window.BO_DATA ? start(window.BO_DATA) : fail();
+  s.onerror = fail;
+  document.body.appendChild(s);
+}
+
+function fail() {
+  $('title').textContent = 'Breakout verisi henüz yok';
+  $('meta').textContent = 'docs/breakout.js bulunamadı. Tarama bir kez çalıştıktan sonra liste burada görünür.';
+}
+
+function start(data) {
+  DATA = data;
+  rowsAll = data.rows || [];
+  hasCap = !!data.mcap_source && rowsAll.some(r => r.mc);
+  $('meta').innerHTML = `Son güncelleme ${esc(fStamp.format(new Date(data.generated_at)))} (TR) · 3 aylık pencere: ${esc(fDm.format(asDate(data.first_day)))} – ${esc(fDm.format(asDate(data.last_day)))}`
+    + (data.sample ? '<span class="pill">Örnek veri, gerçek değil</span>' : '');
+  const pend = data.mcap_pending || 0;
+  $('warn').textContent = !hasCap
+    ? 'Piyasa değeri bu taramada alınamadı; piyasa değeri filtresi uygulanmıyor.'
+    : pend ? `${fInt.format(pend)} hissenin piyasa değeri henüz sorgulanmadı; her taramada tamamlanıyor. Bunlar "…" ile görünür ve piyasa değeri filtresinden muaf tutulur.` : '';
+  $('warn').hidden = hasCap && !pend;
+  syncControls();
+  render();
+}
+
+function syncControls() {
+  for (const k of ['minleg', 'maxpb', 'minadr', 'minpx', 'q']) $(k).value = F[k];
+  for (const k of ['minscore', 'maxtp', 'base', 'mincap', 'avgvol']) $(k).value = String(F[k]);
+}
+
+function baseOk(b) {
+  if (F.base === 'any') return true;
+  if (F.base === '10-40') return b >= 10 && b <= 40;
+  return b >= +F.base;
+}
+
+function filtered() {
+  const q = F.q.trim().toUpperCase();
+  const minleg = num(F.minleg), maxpb = num(F.maxpb), maxtp = +F.maxtp || 0;
+  const mincap = +F.mincap || 0, minadr = num(F.minadr), avgvol = +F.avgvol || 0;
+  let r = rowsAll.filter(x =>
+    x.leg >= minleg &&
+    (!maxpb || -x.pb <= maxpb) &&
+    x.score >= (+F.minscore || 0) &&
+    (!maxtp || x.tp <= maxtp) &&
+    baseOk(x.base) &&
+    (!hasCap || !mincap || x.mq || (x.mc != null && x.mc >= mincap)) &&
+    (!minadr || x.adr > minadr) &&
+    (!avgvol || x.av >= avgvol) &&
+    x.c >= num(F.minpx) &&
+    (!q || x.t.toUpperCase().includes(q)));
+  if (sort.k) {
+    const k = sort.k, s = sort.asc ? 1 : -1;
+    const val = x => k === 'pb' ? Math.abs(x.pb) : x[k] ?? -1;
+    r = r.slice().sort((a, b) => { const p = val(a), q2 = val(b); return (p < q2 ? -1 : p > q2 ? 1 : 0) * s || a.tp - b.tp; });
+  }
+  return r;
+}
+
+const link = t => 'https://finviz.com/quote.ashx?t=' + encodeURIComponent(t.replace('.', '-'));
+
+function header(r) {
+  const n = r.length;
+  $('title').textContent = n ? `${fInt.format(n)} hisse yükselişten sonra sıkışıyor` : 'Bu filtrelerde breakout adayı yok';
+  const top = r.slice(0, 6);
+  $('cards').innerHTML = top.length
+    ? '<div class="cards">' + top.map(x => `<a class="card" href="${link(x.t)}" target="_blank" rel="noopener">
+        <b>${esc(x.t)}</b><span class="ch">${pct(x.leg)}</span>
+        ${spark(x.sp, x.pv, '', 100, 40, true)}
+        <small>Kriter ${x.score}/5 · kırılıma ${fDec.format(x.tp)} ADR · ${x.base ? x.base + ' gün sıkışma' : 'yeni zirvede'} · ${capCell(x)}</small></a>`).join('') + '</div>'
+    : `<p class="empty-band">Yükseliş eşiğini ya da kriter sayısını aşağıdaki filtrelerden düşürerek daha fazla hisse görebilirsin.</p>`;
+  const strong = r.filter(x => x.score >= 4).length;
+  const near = r.filter(x => x.tp <= 1).length;
+  const figs = [
+    ['hl', fInt.format(n), 'breakout adayı'],
+    ['', fInt.format(strong), '4 ya da 5 kriter tutan'],
+    ['hl', fInt.format(near), 'kırılıma 1 ADR\'dan yakın'],
+    ['', fInt.format(DATA.tickers_scanned), 'taranan hisse'],
+  ];
+  $('figs').innerHTML = figs.map(([c, v, t]) => `<div class="fig ${c}"><b>${v}</b><span>${t}</span></div>`).join('');
+}
+
+const LBL = ['Sörf', 'Yükselen dipler', 'Dar aralık', 'Hacim kuruması', 'Yükselen ort.'];
+const TIP = ['Fiyat 10 ya da 20 günlük ortalamadan en fazla 1 ADR uzakta', 'Son 15 günün 5\'er günlük parçalarında dipler yükseliyor', 'Son 10 günün aralığı 3 ADR\'dan küçük', 'Son 5 günün hacmi 20 günlük ortalamanın %80\'inden az', '10 ve 20 günlük ortalamalar yükseliyor'];
+
+function row(x) {
+  const pills = x.k.map((on, i) => `<span class="k${on ? ' on' : ''}" title="${TIP[i]}">${LBL[i]}</span>`).join('');
+  return `<tr>
+    <td><a class="tk" href="${link(x.t)}" target="_blank" rel="noopener">${esc(x.t)}</a></td>
+    <td>${spark(x.sp, x.pv, 'spark3', 132, 34, false)}</td>
+    <td class="r num big up">${pct(x.leg)}</td>
+    <td class="r num">${pct(x.pb)}</td>
+    <td class="r num">${fDec.format(x.tp)} ADR<span class="sub">${fUsd.format(x.pivot)}</span></td>
+    <td class="r num">${x.base ? x.base + ' gün' : 'yeni zirve'}</td>
+    <td><span class="ks"><b>${x.score}/5</b>${pills}</span></td>
+    <td class="r num">${capCell(x)}</td>
+    <td class="r num">${pct(x.adr).replace('+', '')}</td>
+    <td class="r num">${fVol.format(x.v)}<span class="sub">ort. ${fVol.format(x.av)}</span></td>
+  </tr>`;
+}
+
+function render() {
+  if (!DATA) return;
+  const r = filtered();
+  header(r);
+  $('rows').innerHTML = r.slice(0, shown).map(row).join('');
+  $('count').innerHTML = `<b>${fInt.format(r.length)}</b> hisse listeleniyor (taramaya giren: ${fInt.format(rowsAll.length)})`;
+  $('empty').hidden = r.length > 0;
+  const left = r.length - shown;
+  $('more').hidden = left <= 0;
+  $('more').textContent = `${fInt.format(Math.min(left, PAGE))} tane daha göster`;
+  const sv = sort.k ? `${sort.k}:${sort.asc ? 'asc' : 'desc'}` : '';
+  $('sort').value = [...$('sort').options].some(o => o.value === sv) ? sv : 'custom';
+  for (const th of document.querySelectorAll('#tbl th[data-k]')) {
+    const on = th.dataset.k === sort.k;
+    if (on) th.setAttribute('aria-sort', sort.asc ? 'ascending' : 'descending'); else th.removeAttribute('aria-sort');
+    const b = th.querySelector('button');
+    b.textContent = b.textContent.replace(/ [▲▼]$/, '') + (on ? (sort.asc ? ' ▲' : ' ▼') : '');
+  }
+}
+
+const update = () => { shown = PAGE; save(); syncControls(); render(); };
+
+for (const id of ['minscore', 'maxtp', 'mincap', 'avgvol']) $(id).addEventListener('change', e => { F[id] = +e.target.value; update(); });
+$('base').addEventListener('change', e => { F.base = e.target.value; update(); });
+for (const id of ['minleg', 'maxpb', 'minadr', 'minpx', 'q']) $(id).addEventListener('input', e => { F[id] = id === 'q' ? e.target.value : num(e.target.value); shown = PAGE; save(); render(); });
+$('reset').addEventListener('click', () => { Object.assign(F, DEF); sort = {k:null, asc:false}; update(); });
+$('sort').addEventListener('change', e => { const [k, d] = e.target.value.split(':'); sort = k && k !== 'custom' ? {k, asc: d === 'asc'} : {k:null, asc:false}; shown = PAGE; render(); });
+$('more').addEventListener('click', () => { shown += PAGE; render(); });
+document.querySelector('#tbl thead').addEventListener('click', e => {
+  const th = e.target.closest('th[data-k]'); if (!th) return;
+  const k = th.dataset.k;
+  sort = sort.k === k ? {k, asc: !sort.asc} : {k, asc: ['t', 'tp', 'pb'].includes(k)};
+  shown = PAGE; render();
+});
+
+load();
+}
+</script>
+</body>
+</html>

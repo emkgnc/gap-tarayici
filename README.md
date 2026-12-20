@@ -1,8 +1,9 @@
-# Full gap ve parabolik hareket tarayıcı (ABD hisseleri)
+# ABD hisse tarayıcı: full gap, parabolik hareket, breakout
 
-Sitede iki sayfa var:
+Sitede üç sayfa var:
 - **Full gap** (`docs/index.html`): son 5 işlem gününde full gap yapan hisseler.
 - **Parabolik hareket** (`docs/parabolik.html`): son 5 işlem gününde aşırı yükselen (parabolic short adayı) ya da sert düşen (parabolic long adayı) hisseler.
+- **Breakout** (`docs/breakout.html`): Qullamaggie tarzı; son 3 ayda yükselip şimdi yatay ya da hafif yükselerek sıkışan hisseler.
 
 ## Full gap sayfası
 
@@ -40,17 +41,35 @@ Varsayılan filtreler: piyasa değeri en az **30 milyon $**, ADR **%3,5'ten büy
 
 Veri gün sonu verisidir: sayfa gün içindeki tetik anını değil, izlenecek adayları gösterir.
 
+## Breakout sayfası
+
+Listeye girme şartları (script): son 3 ayda (63 işlem günü) dipten 3 aylık zirveye en az %15 yükseliş, zirveden en fazla %35 geri çekilme, 50 günlük ortalamanın üstünde olmak, ortalama hacim ≥ 100 bin.
+
+Kontrol listesi:
+1. **Sörf:** fiyat 10 ya da 20 günlük ortalamadan en fazla 1 ADR uzakta
+2. **Yükselen dipler:** son 15 günün 5'er günlük parçalarında dipler yükseliyor
+3. **Dar aralık:** son 10 günün aralığı 3 ADR'dan küçük
+4. **Hacim kuruması:** son 5 günün hacmi 20 günlük ortalamanın %80'inden az
+5. **Yükselen ortalamalar:** 10 ve 20 günlük ortalamalar 5 gün öncesine göre yükseliyor
+
+Ayrıca kırılıma uzaklık (son kapanıştan son 10 günün en yükseğine, ADR cinsinden) ve sıkışma süresi (3 aylık zirveden bu yana gün) hesaplanır.
+
+Varsayılan filtreler: 3 ayda en az **%20** yükseliş, zirveden en fazla **%25** geri çekilme, piyasa değeri ≥ 30 milyon $, ADR > %3,5, ortalama hacim ≥ 200 bin.
+
 ## Nasıl çalışır
 
 ```
 GitHub Actions (her gün 09:00 ve 17:30 TR)
-   └─ scan_gaps.py → Massive API'den son 20 işlem gününün fiyatları
+   └─ scan_gaps.py → son 65 işlem gününün fiyatları (önbellekten + Massive'dan eksik günler)
                    → Massive'dan hisse sayıları (piyasa değeri için, data/shares.json'da saklanır)
         ├─ docs/data.js      → full gap sayfası (docs/index.html)
-        └─ docs/parabolic.js → parabolik sayfa (docs/parabolik.html)
+        ├─ docs/parabolic.js → parabolik sayfa (docs/parabolik.html)
+        └─ docs/breakout.js  → breakout sayfası (docs/breakout.html)
 ```
 
-- Fiyatlar: [Massive](https://massive.com) (eski adıyla Polygon.io) **Grouped Daily** uç noktası. Tek istekte bir günün bütün ABD hisseleri gelir. Gap'ler son 5 güne bakılarak bulunur; ADR ve ortalama hacim için 20 gün çekilir.
+- Fiyatlar: [Massive](https://massive.com) (eski adıyla Polygon.io) **Grouped Daily** uç noktası. Tek istekte bir günün bütün ABD hisseleri gelir.
+- Fiyat geçmişi: son ~3 ayın günlük fiyatları GitHub Actions önbelleğinde (`.cache/bars/`) saklanır; her taramada sadece eksik günler çekilir. Önbellek silinirse (7 gün hiç kullanılmazsa GitHub siler) 65 gün baştan çekilir, ~15 dakika sürer.
+- Bölünmeler: Massive'ın bölünme listesi her taramada kontrol edilir; önbellekteki eski fiyatları etkilenen hisseler baştan (düzeltilmiş) çekilir.
 - Ücretsiz planda dakikada 5 istek hakkı var. Script istekler arasında bekler: fiyatlar 4–5 dakika, piyasa değeri sorguları en fazla 12 dakika (ilk çalışmada ~3 saat) sürer.
 - Piyasa değeri = dolaşımdaki hisse sayısı × son kapanış. Hisse sayısı ve hisse türü (adi hisse, ETF, varant…) Massive'ın hisse bilgisi uç noktasından **hisse hisse** sorgulanır ve `data/shares.json` dosyasında saklanır; her hisse 60 günde bir yenilenir.
 - Dakikada 5 istek sınırı yüzünden her taramada sorgulara en fazla **12 dakika** ayrılır (önbellek boşken ilk çalışmada **170 dakika**). Önce sayfaların varsayılan filtrelerinden geçen adaylar sorgulanır. Henüz sorgulanmamış hisseler sayfada "…" görünür ve piyasa değeri filtresinden muaf tutulur.
@@ -97,6 +116,8 @@ Testler: `python3 -m unittest -v test_scan_gaps.py`
 | `MIN_VOLUME` | 50 000 | Gap günü hacmi bunun altındakiler alınmaz |
 | `MIN_AVG_VOLUME` | 100 000 | 20 günlük ortalama hacmi bunun altındakiler alınmaz |
 | `ADR_DAYS` | 20 | ADR ve ortalama hacmin hesaplandığı gün sayısı |
+| `BO_LOOKBACK` | 63 | Breakout için geriye bakılan işlem günü (3 ay) |
+| `BO_MIN_LEG` | 15 | Breakout listesine girmek için 3 aydaki en az yükseliş (%) |
 
 Sayfadaki filtreler bunların üstüne ek daraltma yapar: yön, dolma durumu, gün, en az gap %, piyasa değeri, ADR, ortalama hacim, fiyat, hisse arama.
 
