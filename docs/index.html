@@ -105,7 +105,7 @@ input[type=number]{width:7.5em}input[type=search]{width:11em}
     <label class="ctl"><span>En az fiyat ($)</span><input id="minpx" type="number" min="0" step="1" value="1" inputmode="decimal"></label>
     <label class="ctl"><span>Hisse ara</span><input id="q" type="search" placeholder="ör. AAPL" autocomplete="off" spellcheck="false"></label>
     <label class="ctl sortctl"><span>Sırala</span><select id="sort">
-      <option value="">En yeni gün, en büyük gap</option><option value="gap:desc">En büyük gap</option><option value="og:desc">En büyük açılış farkı</option><option value="v:desc">En yüksek hacim</option><option value="mc:desc">En büyük piyasa değeri</option><option value="adr:desc">En yüksek ADR</option><option value="since:desc">Gap'ten beri en çok yükselen</option><option value="since:asc">Gap'ten beri en çok düşen</option><option value="fill:asc">En az dolan</option><option value="t:asc">Hisse adı (A–Z)</option><option value="custom" hidden>Tablo başlığına göre</option>
+      <option value="gap:desc">En büyük gap</option><option value="d:desc">En yeni gün</option><option value="og:desc">En büyük açılış farkı</option><option value="v:desc">En yüksek hacim</option><option value="mc:desc">En büyük piyasa değeri</option><option value="adr:desc">En yüksek ADR</option><option value="since:desc">Gap'ten beri en çok yükselen</option><option value="since:asc">Gap'ten beri en çok düşen</option><option value="fill:asc">En az dolan</option><option value="t:asc">Hisse adı (A–Z)</option><option value="custom" hidden>Tablo başlığına göre</option>
     </select></label>
     <button class="reset" id="reset" type="button">Varsayılan filtreler</button>
   </section>
@@ -218,7 +218,8 @@ const F = {...DEF};
 const num = v => parseFloat(String(v).replace(',', '.')) || 0;
 const fCap = x => x ? '$' + fVol.format(x) : '—';
 let hasStats = false, hasCap = false;
-let sort = {k:null, asc:false};
+const SORT0 = {k:'gap', asc:false};   // varsayılan: en büyük gap üstte
+let sort = {...SORT0};
 
 try { const sv = JSON.parse(localStorage.getItem('gapFilters') || '{}'); for (const k in DEF) if (k in sv) F[k] = sv[k]; } catch (e) {}
 const save = () => { try { localStorage.setItem('gapFilters', JSON.stringify(F)); } catch (e) {} };
@@ -363,7 +364,7 @@ for (const id of ['dir', 'st']) $(id).addEventListener('click', e => { const b =
 $('day').addEventListener('change', e => { F.day = e.target.value; update(); });
 for (const id of ['mincap', 'avgvol']) $(id).addEventListener('change', e => { F[id] = +e.target.value; update(); });
 for (const id of ['mingap', 'minadr', 'minpx', 'q']) $(id).addEventListener('input', e => { F[id] = id === 'q' ? e.target.value : num(e.target.value); shown = PAGE; save(); render(); });
-$('reset').addEventListener('click', () => { Object.assign(F, DEF); sort = {k:null, asc:false}; update(); });
+$('reset').addEventListener('click', () => { Object.assign(F, DEF); sort = {...SORT0}; update(); });
 $('chart').addEventListener('click', e => { const b = e.target.closest('.day'); if (!b) return; F.day = F.day === b.dataset.d ? 'all' : b.dataset.d; update(); });
 $('sort').addEventListener('change', e => { const [k, d] = e.target.value.split(':'); sort = k && k !== 'custom' ? {k, asc: d === 'asc'} : {k:null, asc:false}; shown = PAGE; render(); });
 $('more').addEventListener('click', () => { shown += PAGE; render(); });
