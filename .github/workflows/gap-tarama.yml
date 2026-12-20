@@ -42,18 +42,35 @@ jobs:
 
       # Sonucu repoya da kaydediyoruz: geçmiş kalır ve GitHub,
       # 60 gün hareketsiz kalan repolarda zamanlanmış çalışmayı durdurmaz.
+      # Tarama sürerken repoya başka bir şey yüklenmiş ya da başka bir tarama
+      # kaydetmiş olabilir: yeni sonucu reponun EN GÜNCEL hâlinin üstüne koyarız.
+      # Böylece yayınlanan sayfalar da her zaman en son yüklenen sürüm olur.
       - name: Sonucu kaydet
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/data.js docs/gaps.json
-          if git diff --staged --quiet; then
-            echo "Değişiklik yok"
-          else
+          mkdir -p "$RUNNER_TEMP/sonuc"
+          cp docs/data.js docs/gaps.json "$RUNNER_TEMP/sonuc/"
+          kaydedildi=0
+          for deneme in 1 2 3; do
+            git fetch --depth 1 origin main
+            git reset --hard origin/main
+            cp "$RUNNER_TEMP/sonuc/data.js" "$RUNNER_TEMP/sonuc/gaps.json" docs/
+            git add docs/data.js docs/gaps.json
+            if git diff --staged --quiet; then
+              echo "Değişiklik yok"
+              kaydedildi=1
+              break
+            fi
             git commit -m "Gap verisi $(TZ=Europe/Istanbul date +'%Y-%m-%d %H:%M')"
-            git pull --rebase
-            git push
-          fi
+            if git push origin HEAD:main; then
+              kaydedildi=1
+              break
+            fi
+            echo "Gönderilemedi, tekrar deneniyor ($deneme)"
+            sleep 5
+          done
+          test "$kaydedildi" = 1
 
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
