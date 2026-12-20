@@ -26,8 +26,12 @@ pre,.scroll{overflow-x:auto}code{overflow-wrap:anywhere}
 <body>
 
 <style>
-.band{background:var(--band);color:#fff;padding:clamp(22px,4vw,40px) 0 0}
+.band{background:var(--band);color:#fff;padding:clamp(18px,3vw,28px) 0 0}
 .kicker{margin:0 0 10px;color:var(--lime);font-weight:600;font-size:15px}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:clamp(16px,2.5vw,24px)}
+.tabs a{text-decoration:none;padding:8px 14px;border-radius:999px;font-size:15px;font-weight:600;color:#cfe3dc;border:1px solid rgba(255,255,255,.22)}
+.tabs a[aria-current=page]{background:var(--lime);color:#00463c;border-color:var(--lime)}
+.tabs a:not([aria-current]):hover{color:#fff;border-color:#fff}
 .band h1{font-size:clamp(30px,4.6vw,50px);max-width:22ch}
 .meta{margin:14px 0 0;color:#cfe3dc;font-size:15px}
 .pill{display:inline-block;background:var(--lime);color:#00463c;border-radius:999px;padding:2px 10px;font-size:13px;font-weight:600;margin-inline-start:6px}
@@ -55,6 +59,7 @@ pre,.scroll{overflow-x:auto}code{overflow-wrap:anywhere}
 </style>
 <header class="band">
   <div class="wrap">
+    <nav class="tabs" aria-label="Sayfalar"><a href="index.html" aria-current="page">Full gap</a><a href="parabolik.html">Parabolik hareket</a></nav>
     <p class="kicker">Full gap tarayıcı · ABD hisseleri · son 5 işlem günü</p>
     <h1 id="title">Veri yükleniyor…</h1>
     <p class="meta" id="meta"></p>
@@ -183,7 +188,7 @@ tbody tr:hover{background:var(--soft)}
       <dt>Hacim / ort.</dt>
       <dd>Üstte gap günündeki hacim, altta son 20 işlem gününün ortalama hacmi.</dd>
       <dt>Piyasa değeri</dt>
-      <dd>Nasdaq hisse tarayıcısından alınır (NYSE, Nasdaq, AMEX). ETF, varant ve tercihli hisselerin piyasa değeri olmadığı için bu filtre açıkken listede görünmezler.</dd>
+      <dd>SEC'e bildirilen dolaşımdaki hisse sayısı × son kapanış (yaklaşık). ETF, varant ve tercihli hisselerin piyasa değeri olmadığı için bu filtre açıkken listede görünmezler.</dd>
     </dl>
     <p class="fine" id="fine">Veri: Massive gün sonu verisi, bölünmelere göre düzeltilmiş. Tarama her gün 09:00 ve 17:30'da (Türkiye saati) çalışır; ücretsiz planda o günün verisi olmadığı için liste en son biten işlem gününe kadardır. Taramaya baştan alınmayanlar: fiyatı 1 $ altı, gap günü hacmi 50 bin altı ve 20 günlük ortalama hacmi 100 bin altı olan hisseler. Yatırım tavsiyesi değildir.</p>
   </section>
